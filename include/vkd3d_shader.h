@@ -254,6 +254,10 @@ enum vkd3d_shader_compile_option_feature_flags
      * memory. This corresponds to the "shaderZeroInitializeWorkgroupMemory"
      * Vulkan feature. \since 1.16 */
     VKD3D_SHADER_COMPILE_OPTION_FEATURE_ZERO_INITIALIZE_WORKGROUP_MEMORY = 0x00000008,
+    /** The SPIR-V target environment supports 16-bit float and integer types.
+     * This corresponds to the Vulkan extension KHR_shader_float16_int8 and
+     * the "shaderInt16" feature. \since 1.17 */
+    VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT16_INT16 = 0x00000010,
 
     VKD3D_FORCE_32_BIT_ENUM(VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLAGS),
 };

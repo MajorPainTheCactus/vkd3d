@@ -6434,6 +6434,22 @@ static void spirv_compiler_emit_global_flags(struct spirv_compiler *compiler, en
         flags &= ~VKD3DSGF_ENABLE_INT64;
     }
 
+    if (flags & VKD3DSGF_FORCE_NATIVE_LOW_PRECISION)
+    {
+        if (compiler->features & VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT16_INT16)
+        {
+            vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilityFloat16);
+            vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilityInt16);
+        }
+        else
+        {
+            WARN("Unsupported 16-bit ops.\n");
+            spirv_compiler_error(compiler, VKD3D_SHADER_ERROR_SPV_UNSUPPORTED_FEATURE,
+                    "The target environment does not support native 16-bit operations.");
+        }
+        flags &= ~VKD3DSGF_FORCE_NATIVE_LOW_PRECISION;
+    }
+
     if (flags & VKD3DSGF_ENABLE_WAVE_INTRINSICS)
     {
         if (!(compiler->features & VKD3D_SHADER_COMPILE_OPTION_FEATURE_WAVE_OPS))
