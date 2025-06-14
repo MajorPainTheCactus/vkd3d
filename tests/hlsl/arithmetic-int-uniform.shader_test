@@ -343,7 +343,7 @@ int4 main() : sv_target
 [test]
 uniform 0 uint 0
 uniform 1 uint 0x0001fffd
-draw quad
+todo draw quad
 probe (0, 0) i32(1, 0x7fff, -2, -32768)
 
 [pixel shader]
@@ -357,8 +357,8 @@ int4 main() : sv_target
 
 [test]
 uniform 0 uint 0xfff70007
-uniform 1 uint4 0x9fff9
-draw quad
+uniform 1 uint 0x0009fff9
+todo draw quad
 probe (0, 0) i32(-21, -45, 21, 45)
 
 [pixel shader]
@@ -373,5 +373,5 @@ int4 main() : sv_target
 [test]
 uniform 0 uint 0x000b7ffe
 uniform 1 uint 0x80007fff
-draw quad
+todo draw quad
 probe (0, 0) i32(0, -2, 1, 6553)

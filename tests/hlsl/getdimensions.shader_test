@@ -77,7 +77,7 @@ void main()
 }
 
 [test]
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 0 (0) u32(4)
 
 [uav 0]
@@ -106,7 +106,7 @@ void main()
 }
 
 [test]
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 0 (0) u32(0x38000002)
 probe uav 0 (1) u32(6)
 
@@ -137,7 +137,7 @@ void main()
 
 [test]
 dispatch 1 1 1
-probe uav 0 (0) u32(0x38000002)
+todo probe uav 0 (0) u32(0x38000002)
 probe uav 0 (1) u32(8)
 
 [uav 0]

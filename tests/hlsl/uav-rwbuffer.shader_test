@@ -227,7 +227,7 @@ void main()
 
 [test]
 uniform 0 uint4 0x4a204990 0x4b404ab0 0 0
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 1 (0) f32(11.125, 12.25, 13.375, 14.5)
 
 [compute shader]
@@ -242,7 +242,7 @@ void main()
 
 [test]
 uniform 0 uint4 0x4a204990 0x4b404ab0 0 0
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 1 (0) f32(11.125, 12.25, 13.375, 14.5)
 
 [compute shader]
@@ -257,7 +257,7 @@ void main()
 
 [test]
 uniform 0 uint 0x4990
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 1 (0) f32(11.125)
 
 [uav 1]
@@ -279,7 +279,7 @@ void main()
 % Even if everything is defined as unsigned, implementations differ: WARP and
 % NVIDIA zero-extend, while AMD sign-extends; therefore we test neither.
 uniform 0 uint4 0x7ff4000b 0xe7ff3 0 0
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 1 (0) u32(0xb, 0x7ff4, 0x7ff3, 0xe)
 
 [uav 1]
@@ -300,7 +300,7 @@ void main()
 [test]
 % Again, implementations behave inconsistently for negative numbers.
 uniform 0 uint4 0x7ff4000b 0xe7ff3 0 0
-dispatch 1 1 1
+todo dispatch 1 1 1
 probe uav 1 (0) i32(11, 0x7ff4, 0x7ff3, 14)
 
 [uav 1]
@@ -317,7 +317,7 @@ int4 main() : sv_target
 }
 
 [test]
-draw quad
+todo draw quad
 probe (0, 0) i32(-100, -1, 1, 100)
 
 [uav 1]
@@ -334,5 +334,5 @@ uint4 main() : sv_target
 }
 
 [test]
-draw quad
+todo draw quad
 probe (0, 0) u32(0, 1, 10, 100)

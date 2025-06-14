@@ -96,6 +96,7 @@ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
     VK_EXTENSION(KHR_PORTABILITY_SUBSET, KHR_portability_subset),
     VK_EXTENSION(KHR_PUSH_DESCRIPTOR, KHR_push_descriptor),
     VK_EXTENSION(KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE, KHR_sampler_mirror_clamp_to_edge),
+    VK_EXTENSION(KHR_SHADER_FLOAT16_INT8, KHR_shader_float16_int8),
     VK_EXTENSION(KHR_TIMELINE_SEMAPHORE, KHR_timeline_semaphore),
     VK_EXTENSION(KHR_ZERO_INITIALIZE_WORKGROUP_MEMORY, KHR_zero_initialize_workgroup_memory),
     /* EXT extensions */
@@ -856,6 +857,8 @@ struct vkd3d_physical_device_info
     VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT mutable_features;
     VkPhysicalDevice4444FormatsFeaturesEXT formats4444_features;
     VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeaturesKHR zero_initialize_workgroup_memory_features;
+    VkPhysicalDeviceShaderFloat16Int8Features float16_int8_features;
+    VkPhysicalDevice16BitStorageFeatures storage_16bit_features;
 
     VkPhysicalDeviceFeatures2 features2;
 };
@@ -893,6 +896,9 @@ static void vkd3d_chain_physical_device_info_structures(struct vkd3d_physical_de
         vk_prepend_struct(&info->features2, &info->formats4444_features);
     if (vulkan_info->KHR_zero_initialize_workgroup_memory)
         vk_prepend_struct(&info->features2, &info->zero_initialize_workgroup_memory_features);
+    if (vulkan_info->KHR_shader_float16_int8)
+        vk_prepend_struct(&info->features2, &info->float16_int8_features);
+    vk_prepend_struct(&info->features2, &info->storage_16bit_features);
 
     info->properties2.pNext = NULL;
 
@@ -932,6 +938,8 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
     info->mutable_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT;
     info->formats4444_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
     info->zero_initialize_workgroup_memory_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES_KHR;
+    info->storage_16bit_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
+    info->float16_int8_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
 
     info->properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     info->maintenance3_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
@@ -1833,9 +1841,17 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
 
     device->feature_options4.MSAA64KBAlignedTextureSupported = FALSE;
     device->feature_options4.SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
-    /* An SM 6.2 feature. This would require features->shaderInt16 and
-     * VK_KHR_shader_float16_int8. */
+#ifdef VKD3D_UNSUPPORTED_SM_6_2
+    /* TODO: minStorageBufferOffsetAlignment <= 4 or offset buffers to work around this limit. */
+    device->feature_options4.Native16BitShaderOpsSupported = features->shaderInt16
+            && physical_device_info->float16_int8_features.shaderFloat16
+            && physical_device_info->storage_16bit_features.storageBuffer16BitAccess
+            && physical_device_info->storage_16bit_features.uniformAndStorageBuffer16BitAccess;
+    if (device->feature_options4.Native16BitShaderOpsSupported)
+        MESSAGE("Enabled native 16-bit shader ops. This is unsupported; you get to keep all the pieces if it breaks.\n");
+#else
     device->feature_options4.Native16BitShaderOpsSupported = FALSE;
+#endif
 
     device->feature_options5.SRVOnlyTiledResourceTier3 = FALSE;
     device->feature_options5.RenderPassesTier = D3D12_RENDER_PASS_TIER_0;
@@ -1863,6 +1879,8 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
         vulkan_info->KHR_timeline_semaphore = false;
     if (!physical_device_info->zero_initialize_workgroup_memory_features.shaderZeroInitializeWorkgroupMemory)
         vulkan_info->KHR_zero_initialize_workgroup_memory = false;
+    if (!device->feature_options4.Native16BitShaderOpsSupported)
+        vulkan_info->KHR_shader_float16_int8 = false;
 
     physical_device_info->formats4444_features.formatA4B4G4R4 = VK_FALSE;
 
@@ -3622,6 +3640,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(ID3D12Device9 
         case D3D12_FEATURE_SHADER_MODEL:
         {
             D3D12_FEATURE_DATA_SHADER_MODEL *data = feature_data;
+            D3D_SHADER_MODEL supported_highest;
 
             if (feature_data_size != sizeof(*data))
             {
@@ -3639,7 +3658,9 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(ID3D12Device9 
 
             TRACE("Request shader model %#x.\n", data->HighestShaderModel);
 
-            data->HighestShaderModel = min(data->HighestShaderModel, D3D_SHADER_MODEL_6_0);
+            supported_highest = device->feature_options4.Native16BitShaderOpsSupported
+                    ? D3D_SHADER_MODEL_6_2 : D3D_SHADER_MODEL_6_0;
+            data->HighestShaderModel = min(data->HighestShaderModel, supported_highest);
 
             TRACE("Shader model %#x.\n", data->HighestShaderModel);
             return S_OK;

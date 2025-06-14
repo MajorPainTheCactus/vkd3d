@@ -295,8 +295,8 @@ half4 main() : sv_target
 
 [test]
 uniform 0 float 2
-draw quad
+todo draw quad
 probe (0, 0) rgba(0.0, 0.0, 0.0, 4.0)
 uniform 0 float 1
-draw quad
+todo draw quad
 probe (0, 0) rgba(1.0, 1.0, 1.0, 1.0)

@@ -206,10 +206,10 @@ uint4 main() : sv_target
 
 [test]
 uniform 0 uint4 0 0 0 0
-draw quad
+todo draw quad
 probe (0, 0) u32(0x7fff, 0xffff, 0, 0)
 uniform 0 uint4 0xffff0001 0 0 0
-draw quad
+todo draw quad
 probe (0, 0) u32(0x8000, 0xfffe, 0, 0)
 
 [pixel shader]
@@ -224,10 +224,10 @@ uint4 main() : sv_target
 
 [test]
 uniform 0 uint4 0xfffe0002 0 2 0
-draw quad
+todo draw quad
 probe (0, 0) u32(0x8001, 0xfffd, 0, 0)
 uniform 0 uint4 0 0 0 0
-draw quad
+todo draw quad
 probe (0, 0) u32(1, 2, 0, 0)
 
 [pixel shader]
@@ -242,7 +242,7 @@ uint4 main() : sv_target
 [test]
 uniform 0 uint 0x90007
 uniform 1 uint 0xfff7fff9
-draw quad
+todo draw quad
 probe (0, 0) u32(21, 45, 0xffeb, 0xffd3)
 
 [pixel shader]
@@ -257,5 +257,5 @@ uint4 main() : sv_target
 [test]
 uniform 0 uint 0x000bfffe
 uniform 1 uint 0xffffffff
-draw quad
+todo draw quad
 probe (0, 0) u32(0, 2, 1, 0x3333)
