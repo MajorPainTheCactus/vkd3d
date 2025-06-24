@@ -887,6 +887,12 @@ struct sm6_descriptor_info
     enum vkd3d_data_type reg_data_type;
 };
 
+struct temp_initialiser_info
+{
+    const struct sm6_value *dst;
+    size_t init_index;
+};
+
 struct sm6_parser
 {
     const uint32_t *ptr, *start, *end;
@@ -930,6 +936,10 @@ struct sm6_parser
     unsigned int indexable_temp_count;
     unsigned int icb_count;
     unsigned int tgsm_count;
+
+    struct temp_initialiser_info *temp_initialiser_info;
+    size_t temp_initialiser_capacity;
+    size_t temp_initialiser_count;
 
     struct sm6_value *values;
     size_t value_count;
@@ -3709,6 +3719,31 @@ static void sm6_parser_declare_indexable_temp(struct sm6_parser *sm6, const stru
     dst->u.idxtemp.id = ins->declaration.indexable_temp.register_idx;
 }
 
+static void sm6_parser_declare_scalar_global(struct sm6_parser *sm6, const struct sm6_type *elem_type,
+        unsigned int alignment, unsigned int init, struct sm6_value *dst)
+{
+    enum vkd3d_data_type data_type = vkd3d_data_type_from_sm6_type(elem_type);
+    struct temp_initialiser_info *info;
+
+    register_init_with_id(&dst->u.reg, VKD3DSPR_TEMP, data_type, sm6->p.program->temp_count++);
+
+    if (!init)
+        return;
+
+    if (!(vkd3d_array_reserve((void **)&sm6->temp_initialiser_info, &sm6->temp_initialiser_capacity,
+            sm6->temp_initialiser_count + 1, sizeof(*sm6->temp_initialiser_info))))
+    {
+        ERR("Failed to allocate temp initialiser info.\n");
+        vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_OUT_OF_MEMORY,
+                "Out of memory allocating temp initialiser info.");
+        return;
+    }
+
+    info = &sm6->temp_initialiser_info[sm6->temp_initialiser_count++];
+    info->dst = dst;
+    info->init_index = init;
+}
+
 static void sm6_parser_declare_tgsm_raw(struct sm6_parser *sm6, const struct sm6_type *elem_type,
         unsigned int alignment, unsigned int init, struct sm6_value *dst)
 {
@@ -3767,10 +3802,10 @@ static void sm6_parser_declare_tgsm_structured(struct sm6_parser *sm6, const str
 static bool sm6_parser_declare_global(struct sm6_parser *sm6, const struct dxil_record *record)
 {
     const struct sm6_type *type, *scalar_type;
+    bool is_constant, is_scalar = false;
     unsigned int alignment, count;
     uint64_t address_space, init;
     struct sm6_value *dst;
-    bool is_constant;
 
     if (!dxil_record_validate_operand_min_count(record, 6, sm6))
         return false;
@@ -3794,6 +3829,9 @@ static bool sm6_parser_declare_global(struct sm6_parser *sm6, const struct dxil_
     {
         count = 1;
         scalar_type = type;
+        /* Do not declare scalar globals as indexable temps, because their initialisers
+         * are scalar, and load/store addressing does not include an array index. */
+        is_scalar = true;
     }
     else
     {
@@ -3884,6 +3922,8 @@ static bool sm6_parser_declare_global(struct sm6_parser *sm6, const struct dxil_
     {
         if (is_constant)
             sm6_parser_declare_icb(sm6, scalar_type, count, alignment, init, dst);
+        else if (is_scalar)
+            sm6_parser_declare_scalar_global(sm6, scalar_type, alignment, init, dst);
         else
             sm6_parser_declare_indexable_temp(sm6, scalar_type, count, alignment, false, init, NULL, dst);
     }
@@ -8578,9 +8618,53 @@ static void sm6_parser_emit_label(struct sm6_parser *sm6, unsigned int label_id)
     vsir_src_param_init_label(src_param, label_id);
 }
 
-static enum vkd3d_result sm6_function_emit_blocks(const struct sm6_function *function, struct sm6_parser *sm6)
+static enum vkd3d_result sm6_parser_emit_entry_point_prolog(struct sm6_parser *sm6)
+{
+    size_t i;
+
+    for (i = 0; i < sm6->temp_initialiser_count; ++i)
+    {
+        struct temp_initialiser_info *info = &sm6->temp_initialiser_info[i];
+        struct vkd3d_shader_src_param *src_params;
+        struct vkd3d_shader_dst_param *dst_param;
+        struct vkd3d_shader_instruction *ins;
+        const struct sm6_value *value;
+        size_t index;
+
+        index = info->init_index - 1;
+        if (!(value = sm6_parser_get_value_safe(sm6, index)) || (!sm6_value_is_constant(value) && !sm6_value_is_undef(value)))
+        {
+            WARN("Invalid initialiser index %zu.\n", index);
+            vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
+                    "Global variable initialiser value index %zu is invalid.", index);
+            return VKD3D_ERROR_INVALID_SHADER;
+        }
+
+        if (sm6_value_is_undef(value))
+            continue;
+
+        ins = sm6_parser_add_instruction(sm6, VKD3DSIH_MOV);
+
+        if (!(src_params = instruction_src_params_alloc(ins, 1, sm6)))
+            return VKD3D_ERROR_OUT_OF_MEMORY;
+
+        src_param_init_from_value(&src_params[0], value);
+
+        if (!(dst_param = instruction_dst_params_alloc(ins, 1, sm6)))
+            return VKD3D_ERROR_OUT_OF_MEMORY;
+
+        dst_param_init_scalar(dst_param, i);
+        dst_param->reg = info->dst->u.reg;
+    }
+
+    return VKD3D_OK;
+}
+
+static enum vkd3d_result sm6_function_emit_blocks(const struct sm6_function *function,
+        bool emit_prolog, struct sm6_parser *sm6)
 {
     struct vsir_program *program = sm6->p.program;
+    enum vkd3d_result ret;
     unsigned int i;
 
     program->block_count = function->block_count;
@@ -8590,13 +8674,22 @@ static enum vkd3d_result sm6_function_emit_blocks(const struct sm6_function *fun
         const struct sm6_block *block = function->blocks[i];
 
         /* Space for the label and terminator. */
-        if (!sm6_parser_require_space(sm6, block->instruction_count + block->phi_count + 2))
+        if (!sm6_parser_require_space(sm6, block->instruction_count + block->phi_count + 2
+                + (emit_prolog ? sm6->temp_initialiser_count : 0)))
         {
             vkd3d_shader_parser_error(&sm6->p, VKD3D_SHADER_ERROR_DXIL_OUT_OF_MEMORY,
                     "Out of memory emitting shader instructions.");
             return VKD3D_ERROR_OUT_OF_MEMORY;
         }
         sm6_parser_emit_label(sm6, block->id);
+
+        if (emit_prolog)
+        {
+            if ((ret = sm6_parser_emit_entry_point_prolog(sm6)) < 0)
+                return ret;
+            emit_prolog = false;
+        }
+
         sm6_block_emit_phi(block, sm6);
 
         memcpy(&program->instructions.elements[program->instructions.count], block->instructions,
@@ -10608,6 +10701,7 @@ static void sm6_parser_cleanup(struct sm6_parser *sm6)
     sm6_functions_cleanup(sm6->functions, sm6->function_count);
     sm6_parser_metadata_cleanup(sm6);
     vkd3d_free(sm6->descriptors);
+    vkd3d_free(sm6->temp_initialiser_info);
     vkd3d_free(sm6->values);
 }
 
@@ -10907,7 +11001,7 @@ static enum vkd3d_result sm6_parser_init(struct sm6_parser *sm6, struct vsir_pro
     {
         sm6_parser_add_instruction(sm6, VKD3DSIH_HS_CONTROL_POINT_PHASE);
 
-        if ((ret = sm6_function_emit_blocks(fn, sm6)) < 0)
+        if ((ret = sm6_function_emit_blocks(fn, true, sm6)) < 0)
             goto fail;
 
         if (!(fn = sm6_parser_get_function(sm6, sm6->patch_constant_function)))
@@ -10921,14 +11015,14 @@ static enum vkd3d_result sm6_parser_init(struct sm6_parser *sm6, struct vsir_pro
         }
 
         sm6_parser_add_instruction(sm6, VKD3DSIH_HS_FORK_PHASE);
-        if ((ret = sm6_function_emit_blocks(fn, sm6)) < 0)
+        if ((ret = sm6_function_emit_blocks(fn, false, sm6)) < 0)
             goto fail;
 
         expected_function_count = 2;
     }
     else
     {
-        if ((ret = sm6_function_emit_blocks(fn, sm6)) < 0)
+        if ((ret = sm6_function_emit_blocks(fn, true, sm6)) < 0)
             goto fail;
         expected_function_count = 1;
     }
