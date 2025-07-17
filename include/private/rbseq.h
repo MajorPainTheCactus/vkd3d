@@ -1,9 +1,13 @@
 /*
- * Red-black search tree support
+ * Variant of red-black search tree (rbtree.h), where every node stores the
+ * count of nodes under it.
+ * This allows to store a sequence of elements and access them by their index
+ * instead of comparing keys.
  *
  * Copyright 2009 Henri Verbeet
  * Copyright 2009 Andrew Riedi
  * Copyright 2016 Jacek Caban for CodeWeavers
+ * Copyright 2025 Francisco Casas for CodeWeavers
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -31,14 +35,12 @@ struct rbseq_entry
     struct rbseq_entry *parent;
     struct rbseq_entry *left;
     struct rbseq_entry *right;
+    unsigned int count;
     unsigned int flags;
 };
 
-typedef int (*rbseq_compare_func)(const void *key, const struct rbseq_entry *entry);
-
 struct rbseq_tree
 {
-    rbseq_compare_func compare;
     struct rbseq_entry *root;
 };
 
@@ -49,6 +51,18 @@ typedef void (rbseq_traverse_func)(struct rbseq_entry *entry, void *context);
 static inline int rbseq_is_red(struct rbseq_entry *entry)
 {
     return entry && (entry->flags & RBSEQ_FLAG_RED);
+}
+
+static inline void rbseq_recompute_count(struct rbseq_entry *e)
+{
+    if (!e->count)
+        return;
+
+    e->count = 1;
+    if (e->left)
+        e->count += e->left->count;
+    if (e->right)
+        e->count += e->right->count;
 }
 
 static inline void rbseq_rotate_left(struct rbseq_tree *tree, struct rbseq_entry *e)
@@ -67,6 +81,9 @@ static inline void rbseq_rotate_left(struct rbseq_tree *tree, struct rbseq_entry
     right->left = e;
     right->parent = e->parent;
     e->parent = right;
+
+    rbseq_recompute_count(e);
+    rbseq_recompute_count(right);
 }
 
 static inline void rbseq_rotate_right(struct rbseq_tree *tree, struct rbseq_entry *e)
@@ -85,6 +102,9 @@ static inline void rbseq_rotate_right(struct rbseq_tree *tree, struct rbseq_entr
     left->right = e;
     left->parent = e->parent;
     e->parent = left;
+
+    rbseq_recompute_count(e);
+    rbseq_recompute_count(left);
 }
 
 static inline void rbseq_flip_color(struct rbseq_entry *entry)
@@ -139,9 +159,8 @@ static inline void rbseq_postorder(struct rbseq_tree *tree, rbseq_traverse_func 
     }
 }
 
-static inline void rbseq_init(struct rbseq_tree *tree, rbseq_compare_func compare)
+static inline void rbseq_init(struct rbseq_tree *tree)
 {
-    tree->compare = compare;
     tree->root = NULL;
 }
 
@@ -168,34 +187,51 @@ static inline void rbseq_destroy(struct rbseq_tree *tree, rbseq_traverse_func *c
     rbseq_clear(tree, callback, context);
 }
 
-static inline struct rbseq_entry *rbseq_get(const struct rbseq_tree *tree, const void *key)
+static inline struct rbseq_entry *rbseq_entry_get_at(struct rbseq_entry *entry, unsigned int i)
 {
-    struct rbseq_entry *entry = tree->root;
-    while (entry)
-    {
-        int c = tree->compare(key, entry);
-        if (!c) return entry;
-        entry = c < 0 ? entry->left : entry->right;
-    }
-    return NULL;
+    unsigned int left_count;
+
+    if (!entry)
+        return NULL;
+
+    left_count = entry->left ? entry->left->count : 0;
+
+    if (i < left_count)
+        return rbseq_entry_get_at(entry->left, i);
+    else if (i == left_count)
+        return entry;
+    else
+        return rbseq_entry_get_at(entry->right, i - left_count - 1);
 }
 
-static inline int rbseq_put(struct rbseq_tree *tree, const void *key, struct rbseq_entry *entry)
+static inline struct rbseq_entry *rbseq_get_at(const struct rbseq_tree *tree, unsigned int i)
+{
+    return rbseq_entry_get_at(tree->root, i);
+}
+
+static inline int rbseq_put_at(struct rbseq_tree *tree, unsigned int i, struct rbseq_entry *entry)
 {
     struct rbseq_entry **iter = &tree->root, *parent = tree->root;
+    unsigned int left_count;
 
     while (*iter)
     {
-        int c;
-
         parent = *iter;
-        c = tree->compare(key, parent);
-        if (!c) return -1;
-        else if (c < 0) iter = &parent->left;
-        else iter = &parent->right;
+        left_count = parent->left ? parent->left->count : 0;
+        if (i <= left_count)
+        {
+            iter = &parent->left;
+        }
+        else
+        {
+            iter = &parent->right;
+            i -= left_count + 1;
+        }
+        ++parent->count;
     }
 
     entry->flags = RBSEQ_FLAG_RED;
+    entry->count = 1;
     entry->parent = parent;
     entry->left = NULL;
     entry->right = NULL;
@@ -287,6 +323,13 @@ static inline void rbseq_remove(struct rbseq_tree *tree, struct rbseq_entry *ent
         if (parent == entry) parent = iter;
     }
 
+    iter = parent;
+    while (iter)
+    {
+        --iter->count;
+        iter = iter->parent;
+    }
+
     if (need_fixup)
     {
         while (parent && !rbseq_is_red(child))
@@ -357,10 +400,18 @@ static inline void rbseq_remove(struct rbseq_tree *tree, struct rbseq_entry *ent
     if (tree->root) tree->root->flags &= ~RBSEQ_FLAG_RED;
 }
 
-static inline void rbseq_remove_key(struct rbseq_tree *tree, const void *key)
+static inline struct rbseq_entry *rbseq_remove_at(struct rbseq_tree *tree, unsigned int i)
 {
-    struct rbseq_entry *entry = rbseq_get(tree, key);
+    struct rbseq_entry *entry = rbseq_get_at(tree, i);
     if (entry) rbseq_remove(tree, entry);
+    return entry;
+}
+
+static inline unsigned int rbseq_get_count(const struct rbseq_tree *tree)
+{
+    if (!tree->root)
+        return 0;
+    return tree->root->count;
 }
 
 #endif  /* __WINE_WINE_RBSEQ_H */
