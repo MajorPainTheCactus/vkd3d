@@ -714,7 +714,7 @@ struct sm6_value
     union
     {
         struct sm6_function_data function;
-        const struct vkd3d_shader_immediate_constant_buffer *data;
+        struct vkd3d_shader_immediate_constant_buffer *data;
         struct sm6_handle_data handle;
         struct sm6_ssa_data ssa;
         struct sm6_icb_data icb;
@@ -926,6 +926,7 @@ struct sm6_parser
     struct sm6_descriptor_info *descriptors;
     size_t descriptor_capacity;
     size_t descriptor_count;
+    bool native_16bit;
 
     unsigned int indexable_temp_count;
     unsigned int icb_count;
@@ -2644,7 +2645,9 @@ static void sm6_register_from_value(struct vkd3d_shader_register *reg, const str
             vkd3d_unreachable();
     }
 
-    register_convert_to_minimum_precision(reg);
+    if (!sm6->native_16bit)
+        register_convert_to_minimum_precision(reg);
+
     reg->non_uniform = value->non_uniform;
 }
 
@@ -3249,17 +3252,7 @@ static enum vkd3d_result value_allocate_constant_array(struct sm6_value *dst, co
     switch (icb->data_type)
     {
         case VKD3D_DATA_HALF:
-            for (i = 0; i < count; ++i)
-                icb->data[i] = half_to_float(operands[i]);
-            icb->data_type = VKD3D_DATA_FLOAT;
-            break;
-
         case VKD3D_DATA_UINT16:
-            for (i = 0; i < count; ++i)
-                icb->data[i] = (int16_t)operands[i];
-            icb->data_type = VKD3D_DATA_UINT;
-            break;
-
         case VKD3D_DATA_FLOAT:
         case VKD3D_DATA_UINT:
             for (i = 0; i < count; ++i)
@@ -3280,6 +3273,93 @@ static enum vkd3d_result value_allocate_constant_array(struct sm6_value *dst, co
     }
 
     return VKD3D_OK;
+}
+
+/* Convert values which couldn't be handled during parsing
+ * because the global flags were not available. */
+static void sm6_parser_convert_minimum_precision_values(struct sm6_parser *sm6)
+{
+    struct vkd3d_shader_immediate_constant_buffer *icb;
+    unsigned int j, count;
+    size_t i;
+
+    for (i = 0; i < sm6->value_count; ++i)
+    {
+        struct sm6_value *dst = &sm6->values[i];
+
+        if (dst->value_type != VALUE_TYPE_DATA)
+            continue;
+
+        icb = dst->u.data;
+
+        if (icb->is_null)
+            continue;
+
+        count = icb->element_count;
+        switch (icb->data_type)
+        {
+            case VKD3D_DATA_HALF:
+                for (j = 0; j < count; ++j)
+                    icb->data[j] = half_to_float(icb->data[j]);
+                icb->data_type = VKD3D_DATA_FLOAT;
+                break;
+
+            case VKD3D_DATA_UINT16:
+                for (j = 0; j < count; ++j)
+                    icb->data[j] = (int16_t)icb->data[j];
+                icb->data_type = VKD3D_DATA_UINT;
+                break;
+
+            case VKD3D_DATA_FLOAT:
+            case VKD3D_DATA_UINT:
+            case VKD3D_DATA_DOUBLE:
+            case VKD3D_DATA_UINT64:
+                break;
+
+            default:
+                vkd3d_unreachable();
+        }
+    }
+}
+
+static enum vkd3d_data_type data_type_convert_to_minimum_precision(enum vkd3d_data_type data_type)
+{
+    switch (data_type)
+    {
+        case VKD3D_DATA_HALF:
+            return VKD3D_DATA_FLOAT;
+        case VKD3D_DATA_UINT16:
+            return VKD3D_DATA_UINT;
+        default:
+            return data_type;
+    }
+}
+
+/* Convert declarations which couldn't be handled during
+ * parsing because the global flags were not available. */
+static void sm6_parser_convert_minimum_precision_declarations(struct sm6_parser *sm6)
+{
+    struct vsir_program *program = sm6->p.program;
+    size_t i;
+
+    for (i = 0; i < program->instructions.count; ++i)
+    {
+        struct vkd3d_shader_instruction *ins = &program->instructions.elements[i];
+
+        if (ins->opcode == VSIR_OP_DCL_INDEXABLE_TEMP)
+        {
+            ins->declaration.indexable_temp.data_type
+                    = data_type_convert_to_minimum_precision(ins->declaration.indexable_temp.data_type);
+        }
+        else if (ins->opcode == VSIR_OP_DCL_TGSM_RAW)
+        {
+            register_convert_to_minimum_precision(&ins->declaration.tgsm_raw.reg.reg);
+        }
+        else if (ins->opcode == VSIR_OP_DCL_TGSM_STRUCTURED)
+        {
+            register_convert_to_minimum_precision(&ins->declaration.tgsm_structured.reg.reg);
+        }
+    }
 }
 
 static struct sm6_index *sm6_get_value_index(struct sm6_parser *sm6, struct sm6_value *value)
@@ -3691,6 +3771,11 @@ static void sm6_parser_declare_indexable_temp(struct sm6_parser *sm6, const stru
         struct vkd3d_shader_instruction *ins, struct sm6_value *dst)
 {
     enum vkd3d_data_type data_type = vkd3d_data_type_from_sm6_type(elem_type);
+
+    /* Local indexable temps declared with ALLOCA occur after minimum precision conversions are done.
+     * sm6->native_16bit is set after globals are parsed. */
+    if (ins && !sm6->native_16bit)
+        data_type = data_type_convert_to_minimum_precision(data_type);
 
     if (ins)
         vsir_instruction_init(ins, &sm6->p.location, VSIR_OP_DCL_INDEXABLE_TEMP);
@@ -5172,7 +5257,7 @@ static void sm6_parser_emit_dx_cbuffer_load(struct sm6_parser *sm6, enum dx_intr
     src_param->reg.data_type = vkd3d_data_type_from_sm6_type(type);
     if (data_type_is_64_bit(src_param->reg.data_type))
         src_param->swizzle = vsir_swizzle_64_from_32(src_param->swizzle);
-    else
+    else if (!sm6->native_16bit)
         register_convert_to_minimum_precision(&src_param->reg);
 
     instruction_dst_param_init_ssa_vector(ins, sm6_type_max_vector_size(type), sm6);
@@ -9971,6 +10056,9 @@ static void sm6_parser_emit_global_flags(struct sm6_parser *sm6, const struct sm
     ins = sm6_parser_add_instruction(sm6, VSIR_OP_DCL_GLOBAL_FLAGS);
     ins->declaration.global_flags = global_flags;
     sm6->p.program->global_flags = global_flags;
+
+    if (global_flags & VKD3DSGF_FORCE_NATIVE_LOW_PRECISION)
+        sm6->native_16bit = true;
 }
 
 static enum vkd3d_result sm6_parser_emit_thread_group(struct sm6_parser *sm6, const struct sm6_metadata_value *m)
@@ -10863,6 +10951,12 @@ static enum vkd3d_result sm6_parser_init(struct sm6_parser *sm6, struct vsir_pro
 
     if ((ret = sm6_parser_resources_init(sm6)) < 0)
         goto fail;
+
+    if (!sm6->native_16bit)
+    {
+        sm6_parser_convert_minimum_precision_values(sm6);
+        sm6_parser_convert_minimum_precision_declarations(sm6);
+    }
 
     if ((ret = sm6_parser_module_init(sm6, &sm6->root_block, 0)) < 0)
     {

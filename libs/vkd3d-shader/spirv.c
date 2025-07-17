@@ -2534,8 +2534,14 @@ static uint32_t vkd3d_spirv_get_type_id(struct vkd3d_spirv_builder *builder,
             case VKD3D_SHADER_COMPONENT_VOID:
                 type_id = vkd3d_spirv_get_op_type_void(builder);
                 break;
+            case VKD3D_SHADER_COMPONENT_FLOAT16:
+                type_id = vkd3d_spirv_get_op_type_float(builder, 16);
+                break;
             case VKD3D_SHADER_COMPONENT_FLOAT:
                 type_id = vkd3d_spirv_get_op_type_float(builder, 32);
+                break;
+            case VKD3D_SHADER_COMPONENT_UINT16:
+                type_id = vkd3d_spirv_get_op_type_int(builder, 16, 0);
                 break;
             case VKD3D_SHADER_COMPONENT_INT:
             case VKD3D_SHADER_COMPONENT_UINT:
@@ -3654,8 +3660,10 @@ static uint32_t spirv_compiler_get_constant(struct spirv_compiler *compiler,
 
     switch (component_type)
     {
+        case VKD3D_SHADER_COMPONENT_UINT16:
         case VKD3D_SHADER_COMPONENT_UINT:
         case VKD3D_SHADER_COMPONENT_INT:
+        case VKD3D_SHADER_COMPONENT_FLOAT16:
         case VKD3D_SHADER_COMPONENT_FLOAT:
             break;
         case VKD3D_SHADER_COMPONENT_BOOL:
@@ -4708,8 +4716,10 @@ static uint32_t spirv_compiler_emit_constant_array(struct spirv_compiler *compil
 
     switch (icb->data_type)
     {
+        case VKD3D_DATA_HALF:
         case VKD3D_DATA_FLOAT:
         case VKD3D_DATA_INT:
+        case VKD3D_DATA_UINT16:
         case VKD3D_DATA_UINT:
             for (i = 0; i < element_count; ++i)
                 elements[i] = spirv_compiler_get_constant(compiler, component_type, component_count,
@@ -6422,6 +6432,22 @@ static void spirv_compiler_emit_global_flags(struct spirv_compiler *compiler, en
                     "The target environment does not support 64-bit integers.");
         }
         flags &= ~VKD3DSGF_ENABLE_INT64;
+    }
+
+    if (flags & VKD3DSGF_FORCE_NATIVE_LOW_PRECISION)
+    {
+        if (compiler->features & VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT16_INT16)
+        {
+            vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilityFloat16);
+            vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilityInt16);
+        }
+        else
+        {
+            WARN("Unsupported 16-bit ops.\n");
+            spirv_compiler_error(compiler, VKD3D_SHADER_ERROR_SPV_UNSUPPORTED_FEATURE,
+                    "The target environment does not support native 16-bit operations.");
+        }
+        flags &= ~VKD3DSGF_FORCE_NATIVE_LOW_PRECISION;
     }
 
     if (flags & VKD3DSGF_ENABLE_WAVE_INTRINSICS)

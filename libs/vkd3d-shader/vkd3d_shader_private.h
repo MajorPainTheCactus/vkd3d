@@ -1789,12 +1789,14 @@ static inline enum vkd3d_shader_component_type vkd3d_component_type_from_data_ty
 {
     switch (data_type)
     {
-        case VKD3D_DATA_HALF: /* Minimum precision. TODO: native 16-bit */
+        case VKD3D_DATA_HALF:
+            return VKD3D_SHADER_COMPONENT_FLOAT16;
         case VKD3D_DATA_FLOAT:
         case VKD3D_DATA_UNORM:
         case VKD3D_DATA_SNORM:
             return VKD3D_SHADER_COMPONENT_FLOAT;
-        case VKD3D_DATA_UINT16: /* Minimum precision. TODO: native 16-bit */
+        case VKD3D_DATA_UINT16:
+            return VKD3D_SHADER_COMPONENT_UINT16;
         case VKD3D_DATA_UINT:
             return VKD3D_SHADER_COMPONENT_UINT;
         case VKD3D_DATA_INT:
@@ -1818,8 +1820,12 @@ static inline enum vkd3d_data_type vkd3d_data_type_from_component_type(
 {
     switch (component_type)
     {
+        case VKD3D_SHADER_COMPONENT_FLOAT16:
+            return VKD3D_DATA_HALF;
         case VKD3D_SHADER_COMPONENT_FLOAT:
             return VKD3D_DATA_FLOAT;
+        case VKD3D_SHADER_COMPONENT_UINT16:
+            return VKD3D_DATA_UINT16;
         case VKD3D_SHADER_COMPONENT_UINT:
             return VKD3D_DATA_UINT;
         case VKD3D_SHADER_COMPONENT_INT:

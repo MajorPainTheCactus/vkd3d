@@ -2372,6 +2372,8 @@ static unsigned int feature_flags_compile_option(const struct d3d12_device *devi
         flags |= VKD3D_SHADER_COMPILE_OPTION_FEATURE_WAVE_OPS;
     if (device->vk_info.KHR_zero_initialize_workgroup_memory)
         flags |= VKD3D_SHADER_COMPILE_OPTION_FEATURE_ZERO_INITIALIZE_WORKGROUP_MEMORY;
+    if (device->feature_options4.Native16BitShaderOpsSupported)
+        flags |= VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT16_INT16;
 
     return flags;
 }
