@@ -20,40 +20,40 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#ifndef __WINE_WINE_RBTREE_H
-#define __WINE_WINE_RBTREE_H
+#ifndef __WINE_WINE_RBSEQ_H
+#define __WINE_WINE_RBSEQ_H
 
-#define RB_ENTRY_VALUE(element, type, field) \
+#define RBSEQ_ENTRY_VALUE(element, type, field) \
     ((type *)((char *)(element) - offsetof(type, field)))
 
-struct rb_entry
+struct rbseq_entry
 {
-    struct rb_entry *parent;
-    struct rb_entry *left;
-    struct rb_entry *right;
+    struct rbseq_entry *parent;
+    struct rbseq_entry *left;
+    struct rbseq_entry *right;
     unsigned int flags;
 };
 
-typedef int (*rb_compare_func)(const void *key, const struct rb_entry *entry);
+typedef int (*rbseq_compare_func)(const void *key, const struct rbseq_entry *entry);
 
-struct rb_tree
+struct rbseq_tree
 {
-    rb_compare_func compare;
-    struct rb_entry *root;
+    rbseq_compare_func compare;
+    struct rbseq_entry *root;
 };
 
-typedef void (rb_traverse_func)(struct rb_entry *entry, void *context);
+typedef void (rbseq_traverse_func)(struct rbseq_entry *entry, void *context);
 
-#define RB_FLAG_RED                0x1
+#define RBSEQ_FLAG_RED             0x1
 
-static inline int rb_is_red(struct rb_entry *entry)
+static inline int rbseq_is_red(struct rbseq_entry *entry)
 {
-    return entry && (entry->flags & RB_FLAG_RED);
+    return entry && (entry->flags & RBSEQ_FLAG_RED);
 }
 
-static inline void rb_rotate_left(struct rb_tree *tree, struct rb_entry *e)
+static inline void rbseq_rotate_left(struct rbseq_tree *tree, struct rbseq_entry *e)
 {
-    struct rb_entry *right = e->right;
+    struct rbseq_entry *right = e->right;
 
     if (!e->parent)
         tree->root = right;
@@ -69,9 +69,9 @@ static inline void rb_rotate_left(struct rb_tree *tree, struct rb_entry *e)
     e->parent = right;
 }
 
-static inline void rb_rotate_right(struct rb_tree *tree, struct rb_entry *e)
+static inline void rbseq_rotate_right(struct rbseq_tree *tree, struct rbseq_entry *e)
 {
-    struct rb_entry *left = e->left;
+    struct rbseq_entry *left = e->left;
 
     if (!e->parent)
         tree->root = left;
@@ -87,28 +87,28 @@ static inline void rb_rotate_right(struct rb_tree *tree, struct rb_entry *e)
     e->parent = left;
 }
 
-static inline void rb_flip_color(struct rb_entry *entry)
+static inline void rbseq_flip_color(struct rbseq_entry *entry)
 {
-    entry->flags ^= RB_FLAG_RED;
-    entry->left->flags ^= RB_FLAG_RED;
-    entry->right->flags ^= RB_FLAG_RED;
+    entry->flags ^= RBSEQ_FLAG_RED;
+    entry->left->flags ^= RBSEQ_FLAG_RED;
+    entry->right->flags ^= RBSEQ_FLAG_RED;
 }
 
-static inline struct rb_entry *rb_head(struct rb_entry *iter)
+static inline struct rbseq_entry *rbseq_head(struct rbseq_entry *iter)
 {
     if (!iter) return NULL;
     while (iter->left) iter = iter->left;
     return iter;
 }
 
-static inline struct rb_entry *rb_next(struct rb_entry *iter)
+static inline struct rbseq_entry *rbseq_next(struct rbseq_entry *iter)
 {
-    if (iter->right) return rb_head(iter->right);
+    if (iter->right) return rbseq_head(iter->right);
     while (iter->parent && iter->parent->right == iter) iter = iter->parent;
     return iter->parent;
 }
 
-static inline struct rb_entry *rb_postorder_head(struct rb_entry *iter)
+static inline struct rbseq_entry *rbseq_postorder_head(struct rbseq_entry *iter)
 {
     if (!iter) return NULL;
 
@@ -119,58 +119,58 @@ static inline struct rb_entry *rb_postorder_head(struct rb_entry *iter)
     }
 }
 
-static inline struct rb_entry *rb_postorder_next(struct rb_entry *iter)
+static inline struct rbseq_entry *rbseq_postorder_next(struct rbseq_entry *iter)
 {
     if (!iter->parent) return NULL;
     if (iter == iter->parent->right || !iter->parent->right) return iter->parent;
-    return rb_postorder_head(iter->parent->right);
+    return rbseq_postorder_head(iter->parent->right);
 }
 
-static inline void rb_postorder(struct rb_tree *tree, rb_traverse_func *callback, void *context)
+static inline void rbseq_postorder(struct rbseq_tree *tree, rbseq_traverse_func *callback, void *context)
 {
-    struct rb_entry *entry = rb_postorder_head(tree->root);
-    struct rb_entry *next;
+    struct rbseq_entry *entry = rbseq_postorder_head(tree->root);
+    struct rbseq_entry *next;
 
     while (entry)
     {
-        next = rb_postorder_next(entry);
+        next = rbseq_postorder_next(entry);
         callback(entry, context);
         entry = next;
     }
 }
 
-static inline void rb_init(struct rb_tree *tree, rb_compare_func compare)
+static inline void rbseq_init(struct rbseq_tree *tree, rbseq_compare_func compare)
 {
     tree->compare = compare;
     tree->root = NULL;
 }
 
-static inline void rb_for_each_entry(struct rb_tree *tree, rb_traverse_func *callback, void *context)
+static inline void rbseq_for_each_entry(struct rbseq_tree *tree, rbseq_traverse_func *callback, void *context)
 {
-    struct rb_entry *entry = rb_head(tree->root);
+    struct rbseq_entry *entry = rbseq_head(tree->root);
 
     while (entry)
     {
         callback(entry, context);
-        entry = rb_next(entry);
+        entry = rbseq_next(entry);
     }
 }
 
-static inline void rb_clear(struct rb_tree *tree, rb_traverse_func *callback, void *context)
+static inline void rbseq_clear(struct rbseq_tree *tree, rbseq_traverse_func *callback, void *context)
 {
     /* Note that we use postorder here because the callback will likely free the entry. */
-    if (callback) rb_postorder(tree, callback, context);
+    if (callback) rbseq_postorder(tree, callback, context);
     tree->root = NULL;
 }
 
-static inline void rb_destroy(struct rb_tree *tree, rb_traverse_func *callback, void *context)
+static inline void rbseq_destroy(struct rbseq_tree *tree, rbseq_traverse_func *callback, void *context)
 {
-    rb_clear(tree, callback, context);
+    rbseq_clear(tree, callback, context);
 }
 
-static inline struct rb_entry *rb_get(const struct rb_tree *tree, const void *key)
+static inline struct rbseq_entry *rbseq_get(const struct rbseq_tree *tree, const void *key)
 {
-    struct rb_entry *entry = tree->root;
+    struct rbseq_entry *entry = tree->root;
     while (entry)
     {
         int c = tree->compare(key, entry);
@@ -180,9 +180,9 @@ static inline struct rb_entry *rb_get(const struct rb_tree *tree, const void *ke
     return NULL;
 }
 
-static inline int rb_put(struct rb_tree *tree, const void *key, struct rb_entry *entry)
+static inline int rbseq_put(struct rbseq_tree *tree, const void *key, struct rbseq_entry *entry)
 {
-    struct rb_entry **iter = &tree->root, *parent = tree->root;
+    struct rbseq_entry **iter = &tree->root, *parent = tree->root;
 
     while (*iter)
     {
@@ -195,19 +195,19 @@ static inline int rb_put(struct rb_tree *tree, const void *key, struct rb_entry 
         else iter = &parent->right;
     }
 
-    entry->flags = RB_FLAG_RED;
+    entry->flags = RBSEQ_FLAG_RED;
     entry->parent = parent;
     entry->left = NULL;
     entry->right = NULL;
     *iter = entry;
 
-    while (rb_is_red(entry->parent))
+    while (rbseq_is_red(entry->parent))
     {
         if (entry->parent == entry->parent->parent->left)
         {
-            if (rb_is_red(entry->parent->parent->right))
+            if (rbseq_is_red(entry->parent->parent->right))
             {
-                rb_flip_color(entry->parent->parent);
+                rbseq_flip_color(entry->parent->parent);
                 entry = entry->parent->parent;
             }
             else
@@ -215,18 +215,18 @@ static inline int rb_put(struct rb_tree *tree, const void *key, struct rb_entry 
                 if (entry == entry->parent->right)
                 {
                     entry = entry->parent;
-                    rb_rotate_left(tree, entry);
+                    rbseq_rotate_left(tree, entry);
                 }
-                entry->parent->flags &= ~RB_FLAG_RED;
-                entry->parent->parent->flags |= RB_FLAG_RED;
-                rb_rotate_right(tree, entry->parent->parent);
+                entry->parent->flags &= ~RBSEQ_FLAG_RED;
+                entry->parent->parent->flags |= RBSEQ_FLAG_RED;
+                rbseq_rotate_right(tree, entry->parent->parent);
             }
         }
         else
         {
-            if (rb_is_red(entry->parent->parent->left))
+            if (rbseq_is_red(entry->parent->parent->left))
             {
-                rb_flip_color(entry->parent->parent);
+                rbseq_flip_color(entry->parent->parent);
                 entry = entry->parent->parent;
             }
             else
@@ -234,23 +234,23 @@ static inline int rb_put(struct rb_tree *tree, const void *key, struct rb_entry 
                 if (entry == entry->parent->left)
                 {
                     entry = entry->parent;
-                    rb_rotate_right(tree, entry);
+                    rbseq_rotate_right(tree, entry);
                 }
-                entry->parent->flags &= ~RB_FLAG_RED;
-                entry->parent->parent->flags |= RB_FLAG_RED;
-                rb_rotate_left(tree, entry->parent->parent);
+                entry->parent->flags &= ~RBSEQ_FLAG_RED;
+                entry->parent->parent->flags |= RBSEQ_FLAG_RED;
+                rbseq_rotate_left(tree, entry->parent->parent);
             }
         }
     }
 
-    tree->root->flags &= ~RB_FLAG_RED;
+    tree->root->flags &= ~RBSEQ_FLAG_RED;
 
     return 0;
 }
 
-static inline void rb_remove(struct rb_tree *tree, struct rb_entry *entry)
+static inline void rbseq_remove(struct rbseq_tree *tree, struct rbseq_entry *entry)
 {
-    struct rb_entry *iter, *child, *parent, *w;
+    struct rbseq_entry *iter, *child, *parent, *w;
     int need_fixup;
 
     if (entry->right && entry->left)
@@ -270,7 +270,7 @@ static inline void rb_remove(struct rb_tree *tree, struct rb_entry *entry)
     if (child) child->parent = iter->parent;
     parent = iter->parent;
 
-    need_fixup = !rb_is_red(iter);
+    need_fixup = !rbseq_is_red(iter);
 
     if (entry != iter)
     {
@@ -289,32 +289,32 @@ static inline void rb_remove(struct rb_tree *tree, struct rb_entry *entry)
 
     if (need_fixup)
     {
-        while (parent && !rb_is_red(child))
+        while (parent && !rbseq_is_red(child))
         {
             if (child == parent->left)
             {
                 w = parent->right;
-                if (rb_is_red(w))
+                if (rbseq_is_red(w))
                 {
-                    w->flags &= ~RB_FLAG_RED;
-                    parent->flags |= RB_FLAG_RED;
-                    rb_rotate_left(tree, parent);
+                    w->flags &= ~RBSEQ_FLAG_RED;
+                    parent->flags |= RBSEQ_FLAG_RED;
+                    rbseq_rotate_left(tree, parent);
                     w = parent->right;
                 }
-                if (rb_is_red(w->left) || rb_is_red(w->right))
+                if (rbseq_is_red(w->left) || rbseq_is_red(w->right))
                 {
-                    if (!rb_is_red(w->right))
+                    if (!rbseq_is_red(w->right))
                     {
-                        w->left->flags &= ~RB_FLAG_RED;
-                        w->flags |= RB_FLAG_RED;
-                        rb_rotate_right(tree, w);
+                        w->left->flags &= ~RBSEQ_FLAG_RED;
+                        w->flags |= RBSEQ_FLAG_RED;
+                        rbseq_rotate_right(tree, w);
                         w = parent->right;
                     }
-                    w->flags = (w->flags & ~RB_FLAG_RED) | (parent->flags & RB_FLAG_RED);
-                    parent->flags &= ~RB_FLAG_RED;
+                    w->flags = (w->flags & ~RBSEQ_FLAG_RED) | (parent->flags & RBSEQ_FLAG_RED);
+                    parent->flags &= ~RBSEQ_FLAG_RED;
                     if (w->right)
-                        w->right->flags &= ~RB_FLAG_RED;
-                    rb_rotate_left(tree, parent);
+                        w->right->flags &= ~RBSEQ_FLAG_RED;
+                    rbseq_rotate_left(tree, parent);
                     child = NULL;
                     break;
                 }
@@ -322,45 +322,45 @@ static inline void rb_remove(struct rb_tree *tree, struct rb_entry *entry)
             else
             {
                 w = parent->left;
-                if (rb_is_red(w))
+                if (rbseq_is_red(w))
                 {
-                    w->flags &= ~RB_FLAG_RED;
-                    parent->flags |= RB_FLAG_RED;
-                    rb_rotate_right(tree, parent);
+                    w->flags &= ~RBSEQ_FLAG_RED;
+                    parent->flags |= RBSEQ_FLAG_RED;
+                    rbseq_rotate_right(tree, parent);
                     w = parent->left;
                 }
-                if (rb_is_red(w->left) || rb_is_red(w->right))
+                if (rbseq_is_red(w->left) || rbseq_is_red(w->right))
                 {
-                    if (!rb_is_red(w->left))
+                    if (!rbseq_is_red(w->left))
                     {
-                        w->right->flags &= ~RB_FLAG_RED;
-                        w->flags |= RB_FLAG_RED;
-                        rb_rotate_left(tree, w);
+                        w->right->flags &= ~RBSEQ_FLAG_RED;
+                        w->flags |= RBSEQ_FLAG_RED;
+                        rbseq_rotate_left(tree, w);
                         w = parent->left;
                     }
-                    w->flags = (w->flags & ~RB_FLAG_RED) | (parent->flags & RB_FLAG_RED);
-                    parent->flags &= ~RB_FLAG_RED;
+                    w->flags = (w->flags & ~RBSEQ_FLAG_RED) | (parent->flags & RBSEQ_FLAG_RED);
+                    parent->flags &= ~RBSEQ_FLAG_RED;
                     if (w->left)
-                        w->left->flags &= ~RB_FLAG_RED;
-                    rb_rotate_right(tree, parent);
+                        w->left->flags &= ~RBSEQ_FLAG_RED;
+                    rbseq_rotate_right(tree, parent);
                     child = NULL;
                     break;
                 }
             }
-            w->flags |= RB_FLAG_RED;
+            w->flags |= RBSEQ_FLAG_RED;
             child = parent;
             parent = child->parent;
         }
-        if (child) child->flags &= ~RB_FLAG_RED;
+        if (child) child->flags &= ~RBSEQ_FLAG_RED;
     }
 
-    if (tree->root) tree->root->flags &= ~RB_FLAG_RED;
+    if (tree->root) tree->root->flags &= ~RBSEQ_FLAG_RED;
 }
 
-static inline void rb_remove_key(struct rb_tree *tree, const void *key)
+static inline void rbseq_remove_key(struct rbseq_tree *tree, const void *key)
 {
-    struct rb_entry *entry = rb_get(tree, key);
-    if (entry) rb_remove(tree, entry);
+    struct rbseq_entry *entry = rbseq_get(tree, key);
+    if (entry) rbseq_remove(tree, entry);
 }
 
-#endif  /* __WINE_WINE_RBTREE_H */
+#endif  /* __WINE_WINE_RBSEQ_H */
