@@ -121,10 +121,24 @@ static inline struct rbseq_entry *rbseq_head(struct rbseq_entry *iter)
     return iter;
 }
 
+static inline struct rbseq_entry *rbseq_last(struct rbseq_entry *iter)
+{
+    if (!iter) return NULL;
+    while (iter->right) iter = iter->right;
+    return iter;
+}
+
 static inline struct rbseq_entry *rbseq_next(struct rbseq_entry *iter)
 {
     if (iter->right) return rbseq_head(iter->right);
     while (iter->parent && iter->parent->right == iter) iter = iter->parent;
+    return iter->parent;
+}
+
+static inline struct rbseq_entry *rbseq_prev(struct rbseq_entry *iter)
+{
+    if (iter->left) return rbseq_last(iter->left);
+    while (iter->parent && iter->parent->left == iter) iter = iter->parent;
     return iter->parent;
 }
 
@@ -412,6 +426,26 @@ static inline unsigned int rbseq_get_count(const struct rbseq_tree *tree)
     if (!tree->root)
         return 0;
     return tree->root->count;
+}
+
+static inline unsigned int rbseq_entry_get_index(const struct rbseq_entry *entry)
+{
+    const struct rbseq_entry *iter = entry;
+    unsigned int left_count = 0;
+
+    if (iter->left)
+        left_count += iter->left->count;
+
+    while (iter->parent)
+    {
+        if (iter->parent->right == iter)
+        {
+            left_count += 1;
+            left_count += (iter->parent->left)? iter->parent->left->count : 0;
+        }
+        iter = iter->parent;
+    }
+    return left_count;
 }
 
 #endif  /* __WINE_WINE_RBSEQ_H */
