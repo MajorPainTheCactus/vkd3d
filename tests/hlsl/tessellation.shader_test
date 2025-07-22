@@ -354,5 +354,5 @@ c2000000 00000000 00000000 03000000 02000000 06000000 c4000000 00000000
 01000000 46021000 00000000 3e000001
 
 [test]
-if(!llvmpipe) todo draw 3 control point patch list 3
+if(!llvmpipe) todo(glsl | mvk & vulkan) draw 3 control point patch list 3
 if(!llvmpipe) todo(mvk) probe (0, 0, 640, 480) rgba(0.0, 1.0, 0.0, 1.0)
