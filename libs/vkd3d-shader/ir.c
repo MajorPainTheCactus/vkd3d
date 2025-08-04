@@ -10158,21 +10158,6 @@ static void vsir_validate_signature_element(struct validation_context *ctx,
                 "element %u of %s signature: Non-contiguous mask %#x.",
                 idx, signature_type_name, element->mask);
 
-    if (ctx->program->normalisation_level >= VSIR_NORMALISED_SM4)
-    {
-        if ((element->used_mask & element->mask) != element->used_mask)
-            validator_error(ctx, VKD3D_SHADER_ERROR_VSIR_INVALID_SIGNATURE,
-                    "element %u of %s signature: Invalid usage mask %#x with mask %#x.",
-                    idx, signature_type_name, element->used_mask, element->mask);
-    }
-    else
-    {
-        if (element->used_mask & ~0xf)
-            validator_error(ctx, VKD3D_SHADER_ERROR_VSIR_INVALID_SIGNATURE,
-                    "element %u of %s signature: Invalid usage mask %#x.",
-                    idx, signature_type_name, element->used_mask);
-    }
-
     switch (element->sysval_semantic)
     {
         case VKD3D_SHADER_SV_NONE:
