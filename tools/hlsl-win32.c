@@ -25,10 +25,28 @@
 
 #define COBJMACROS
 #include <d3dcompiler.h>
+#include <d3dx9shader.h>
 
-static HRESULT (WINAPI *pD3DAssemble)(const void *data, SIZE_T datasize, const char *filename,
+static HRESULT (WINAPI *p_D3DAssemble)(const void *data, SIZE_T datasize, const char *filename,
         const D3D_SHADER_MACRO *defines, ID3DInclude *include, UINT flags, ID3DBlob **shader,
         ID3DBlob **error_messages);
+static HRESULT (WINAPI *p_D3DStripShader)(const void *data, SIZE_T data_size, UINT flags, ID3DBlob **blob);
+static HRESULT (WINAPI *p_D3DXAssembleShader)(const char *data, UINT data_len, const D3DXMACRO *defines,
+        ID3DXInclude *include, DWORD flags, ID3DXBuffer **shader, ID3DXBuffer **error_messages);
+static HRESULT (WINAPI *p_D3DXCompileShader)(const char *data, UINT data_len, const D3DXMACRO *defines,
+        ID3DXInclude *include, const char *function_name, const char *profile, DWORD flags,
+        ID3DXBuffer **shader, ID3DXBuffer **error_messages, ID3DXConstantTable **constant_table);
+static HRESULT WINAPI (*p_D3DXCreateEffectCompiler)(const char *data, UINT data_len, const D3DXMACRO *defines,
+        ID3DXInclude *include, DWORD flags, ID3DXEffectCompiler **compiler, ID3DXBuffer **error_messages);
+static HRESULT (WINAPI *p_D3DXDisassembleShader)(const DWORD *src_data,
+        BOOL enable_color, const char *comments, ID3DXBuffer **out);
+static HRESULT (WINAPI *p_D3DXPreprocessShader)(const char *data, UINT data_len, const D3DXMACRO *defines,
+        ID3DXInclude *include, ID3DXBuffer **shader, ID3DXBuffer **error_messages);
+
+static HMODULE dll;
+static pD3DCompile p_D3DCompile;
+static pD3DDisassemble p_D3DDisassemble;
+static pD3DPreprocess p_D3DPreprocess;
 
 #ifndef D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES
 #define D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES (1 << 20)
@@ -47,6 +65,8 @@ enum wined3dc_op
 int main(int argc, char *argv[])
 {
     enum wined3dc_op operation = WINED3DC_OP_UNKNOWN;
+    const char *dll_name = "d3dcompiler_47";
+    ID3DXBuffer *d3dx_blob, *d3dx_errors;
     ID3D10Blob *blob, *blob2, *errors;
     const char *entry_point = "main";
     const char *output_name = NULL;
@@ -57,14 +77,13 @@ int main(int argc, char *argv[])
     SIZE_T data_size;
     struct stat st;
     UINT flags = 0;
+    char *endptr;
     int fd, res;
     void *data;
     HRESULT hr;
     int optc;
 
-    pD3DAssemble = (void *)GetProcAddress(GetModuleHandleA("d3dcompiler_47"), "D3DAssemble");
-
-    while ((optc = getopt(argc, argv, "a:bc:d:E:e:gio:p:O:sS:uW")) != -1)
+    while ((optc = getopt(argc, argv, "a:bc:d:D:E:e:gio:p:O:sS:uW")) != -1)
     {
         switch (optc)
         {
@@ -102,6 +121,10 @@ int main(int argc, char *argv[])
                 input_name = optarg;
                 break;
 
+            case 'D':
+                dll_name = optarg;
+                break;
+
             case 'E':
                 if (operation != WINED3DC_OP_UNKNOWN)
                 {
@@ -134,8 +157,8 @@ int main(int argc, char *argv[])
 
             case 'O':
             {
-                char *endptr;
                 unsigned int i = strtol(optarg, &endptr, 10);
+
                 if (*endptr || i > 4)
                 {
                     fprintf(stderr, "Invalid optimization level %s.\n", optarg);
@@ -179,6 +202,54 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Unknown option.\n");
                 return EXIT_FAILURE;
         }
+    }
+
+    if (!(dll = LoadLibraryA(dll_name)))
+    {
+        fprintf(stderr, "Failed to load %s, error %u.\n", dll_name, GetLastError());
+        return EXIT_FAILURE;
+    }
+
+    if (!strncasecmp(dll_name, "d3dcompiler_", 12))
+    {
+        unsigned int dll_version = strtoul(dll_name + 12, &endptr, 10);
+
+        if (dll_version < 41 && operation == WINED3DC_OP_ASSEMBLE)
+        {
+            fprintf(stderr, "Cannot assemble with d3dcompiler versions earlier than 41.\n");
+            return EXIT_FAILURE;
+        }
+
+        if (dll_version < 40 && strip)
+            fprintf(stderr, "Cannot strip with d3dcompiler versions earlier than 40; ignoring.\n");
+
+        if (dll_version < 40)
+        {
+            p_D3DCompile = (void *)GetProcAddress(dll, "D3DCompileFromMemory");
+            p_D3DDisassemble = (void *)GetProcAddress(dll, "D3DDisassembleCode");
+            p_D3DPreprocess = (void *)GetProcAddress(dll, "D3DPreprocessFromMemory");
+        }
+        else
+        {
+            p_D3DAssemble = (void *)GetProcAddress(dll, "D3DAssemble");
+            p_D3DCompile = (void *)GetProcAddress(dll, "D3DCompile");
+            p_D3DDisassemble = (void *)GetProcAddress(dll, "D3DDisassemble");
+            p_D3DPreprocess = (void *)GetProcAddress(dll, "D3DPreprocess");
+            p_D3DStripShader = (void *)GetProcAddress(dll, "D3DStripShader");
+        }
+    }
+    else if (!strncasecmp(dll_name, "d3dx9_", 6))
+    {
+        p_D3DXAssembleShader = (void *)GetProcAddress(dll, "D3DXAssembleShader");
+        p_D3DXCompileShader = (void *)GetProcAddress(dll, "D3DXCompileShader");
+        p_D3DXCreateEffectCompiler = (void *)GetProcAddress(dll, "D3DXCreateEffectCompiler");
+        p_D3DXDisassembleShader = (void *)GetProcAddress(dll, "D3DXDisassembleShader");
+        p_D3DXPreprocessShader = (void *)GetProcAddress(dll, "D3DXPreprocessShader");
+    }
+    else
+    {
+        fprintf(stderr, "Unrecognized DLL name %s.\n", dll_name);
+        return EXIT_FAILURE;
     }
 
     if (operation == WINED3DC_OP_UNKNOWN)
@@ -229,15 +300,32 @@ int main(int argc, char *argv[])
     switch (operation)
     {
         case WINED3DC_OP_ASSEMBLE:
-            if (FAILED(hr = pD3DAssemble(data, data_size, input_name, NULL, NULL, flags, &blob, &errors)))
+            if (p_D3DAssemble)
             {
-                fprintf(stderr, "Failed to assemble shader, hr %#x.\n", hr);
+                hr = p_D3DAssemble(data, data_size, input_name, NULL, NULL, flags, &blob, &errors);
                 if (errors)
                     fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
-                return EXIT_FAILURE;
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to assemble shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3D10Blob_GetBufferPointer(blob);
+                data_size = ID3D10Blob_GetBufferSize(blob);
             }
-            if (errors)
-                fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
+            else
+            {
+                hr = p_D3DXAssembleShader(data, data_size, NULL, NULL, flags, &d3dx_blob, &d3dx_errors);
+                if (d3dx_errors)
+                    fprintf(stderr, "%s\n", (char *)ID3DXBuffer_GetBufferPointer(d3dx_errors));
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to assemble shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3DXBuffer_GetBufferPointer(d3dx_blob);
+                data_size = ID3DXBuffer_GetBufferSize(d3dx_blob);
+            }
             break;
 
         case WINED3DC_OP_COMPILE:
@@ -251,61 +339,127 @@ int main(int argc, char *argv[])
             if (!strncmp(profile, "lib_", strlen("lib_")))
                 entry_point = NULL;
 
-            if (FAILED(hr = D3DCompile(data, data_size, input_name,
-                    NULL, NULL, entry_point, profile, flags, 0, &blob, &errors)))
+            if (p_D3DCompile)
             {
-                fprintf(stderr, "Failed to compile shader, hr %#x.\n", hr);
+                hr = p_D3DCompile(data, data_size, input_name, NULL, NULL,
+                        entry_point, profile, flags, 0, &blob, &errors);
                 if (errors)
                     fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
-                return EXIT_FAILURE;
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to compile shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3D10Blob_GetBufferPointer(blob);
+                data_size = ID3D10Blob_GetBufferSize(blob);
             }
-            if (errors)
-                fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
-
-            if (strip)
+            else if (!strncmp(profile, "fx_", strlen("fx_")))
             {
-                if (FAILED(hr = D3DStripShader(ID3D10Blob_GetBufferPointer(blob),
-                        ID3D10Blob_GetBufferSize(blob), D3DCOMPILER_STRIP_DEBUG_INFO
+                ID3DXEffectCompiler *compiler;
+
+                hr = p_D3DXCreateEffectCompiler(data, data_size, NULL, NULL, flags, &compiler, &d3dx_errors);
+                if (d3dx_errors)
+                {
+                    fprintf(stderr, "%s\n", (char *)ID3DXBuffer_GetBufferPointer(d3dx_errors));
+                    ID3DXBuffer_Release(d3dx_errors);
+                }
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to create effect compiler, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+
+                hr = compiler->lpVtbl->CompileEffect(compiler, flags, &d3dx_blob, &d3dx_errors);
+                if (d3dx_errors)
+                    fprintf(stderr, "%s\n", (char *)ID3DXBuffer_GetBufferPointer(d3dx_errors));
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to compile effect, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3DXBuffer_GetBufferPointer(d3dx_blob);
+                data_size = ID3DXBuffer_GetBufferSize(d3dx_blob);
+            }
+            else
+            {
+                hr = p_D3DXCompileShader(data, data_size, NULL, NULL, entry_point,
+                        profile, flags, &d3dx_blob, &d3dx_errors, NULL);
+                if (d3dx_errors)
+                    fprintf(stderr, "%s\n", (char *)ID3DXBuffer_GetBufferPointer(d3dx_errors));
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to compile shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3DXBuffer_GetBufferPointer(d3dx_blob);
+                data_size = ID3DXBuffer_GetBufferSize(d3dx_blob);
+            }
+
+            if (strip && p_D3DStripShader)
+            {
+                if (FAILED(hr = p_D3DStripShader(data, data_size, D3DCOMPILER_STRIP_DEBUG_INFO
                         | D3DCOMPILER_STRIP_REFLECTION_DATA | D3DCOMPILER_STRIP_TEST_BLOBS, &blob2)))
                 {
                     fprintf(stderr, "Failed to strip shader, hr %#x.\n", hr);
                     return EXIT_FAILURE;
                 }
-
-                ID3D10Blob_Release(blob);
-                blob = blob2;
+                data = ID3D10Blob_GetBufferPointer(blob2);
+                data_size = ID3D10Blob_GetBufferSize(blob2);
             }
 
             if (operation == WINED3DC_OP_COMPILE)
                 break;
 
-            if (FAILED(hr = D3DDisassemble(ID3D10Blob_GetBufferPointer(blob),
-                    ID3D10Blob_GetBufferSize(blob), 0, "", &blob2)))
-            {
-                fprintf(stderr, "Failed to disassemble shader, hr %#x.\n", hr);
-                ID3D10Blob_Release(blob);
-                return EXIT_FAILURE;
-            }
-            ID3D10Blob_Release(blob);
-            blob = blob2;
-            break;
-
+            /* fall through */
         case WINED3DC_OP_DISASSEMBLE:
-            if (FAILED(hr = D3DDisassemble(data, data_size, 0, "", &blob)))
+            if (p_D3DDisassemble)
             {
-                fprintf(stderr, "Failed to disassemble shader, hr %#x.\n", hr);
-                return EXIT_FAILURE;
+                if (FAILED(hr = p_D3DDisassemble(data, data_size, 0, "", &blob)))
+                {
+                    fprintf(stderr, "Failed to disassemble shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3D10Blob_GetBufferPointer(blob);
+                data_size = ID3D10Blob_GetBufferSize(blob);
+            }
+            else
+            {
+                if (FAILED(hr = p_D3DXDisassembleShader(data, FALSE, "", &d3dx_blob)))
+                {
+                    fprintf(stderr, "Failed to disassemble shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3DXBuffer_GetBufferPointer(d3dx_blob);
+                data_size = ID3DXBuffer_GetBufferSize(d3dx_blob);
             }
             break;
 
         case WINED3DC_OP_PREPROCESS:
-            hr = D3DPreprocess(data, data_size, input_name, NULL, D3D_COMPILE_STANDARD_FILE_INCLUDE, &blob, &errors);
-            if (errors)
-                fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
-            if (FAILED(hr))
+            if (p_D3DPreprocess)
             {
-                fprintf(stderr, "Failed to preprocess shader, hr %#x.\n", hr);
-                return EXIT_FAILURE;
+                hr = p_D3DPreprocess(data, data_size, input_name, NULL, D3D_COMPILE_STANDARD_FILE_INCLUDE, &blob, &errors);
+                if (errors)
+                    fprintf(stderr, "%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to preprocess shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3D10Blob_GetBufferPointer(blob);
+                data_size = ID3D10Blob_GetBufferSize(blob);
+            }
+            else
+            {
+                hr = p_D3DXPreprocessShader(data, data_size, NULL, NULL, &d3dx_blob, &d3dx_errors);
+                if (d3dx_errors)
+                    fprintf(stderr, "%s\n", (char *)ID3DXBuffer_GetBufferPointer(d3dx_errors));
+                if (FAILED(hr))
+                {
+                    fprintf(stderr, "Failed to preprocess shader, hr %#x.\n", hr);
+                    return EXIT_FAILURE;
+                }
+                data = ID3DXBuffer_GetBufferPointer(d3dx_blob);
+                data_size = ID3DXBuffer_GetBufferSize(d3dx_blob);
             }
             break;
 
@@ -313,9 +467,6 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid operation %#x.\n", operation);
             return EXIT_FAILURE;
     }
-
-    data = ID3D10Blob_GetBufferPointer(blob);
-    data_size = ID3D10Blob_GetBufferSize(blob);
 
     if (!strcmp(output_name, "-"))
     {
@@ -336,6 +487,5 @@ int main(int argc, char *argv[])
     }
 
     close(fd);
-    ID3D10Blob_Release(blob);
     return EXIT_SUCCESS;
 }
