@@ -1524,6 +1524,17 @@ static inline struct vkd3d_shader_instruction *vsir_program_iterator_prev(
     return vsir_program_iterator_current(iterator);
 }
 
+static inline struct vkd3d_shader_instruction *vsir_program_iterator_at(
+        struct vsir_program_iterator *iterator, size_t i)
+{
+    size_t count = shader_instruction_array_get_count(iterator->array);
+    VKD3D_ASSERT(i <= count || i == SIZE_MAX);
+    iterator->entry = (i < count) ? rbseq_get_at(&iterator->array->elems, i) : NULL;
+    iterator->before_start = (i == SIZE_MAX);
+    iterator->after_end = (i == count);
+    return vsir_program_iterator_current(iterator);
+}
+
 static inline bool vsir_program_iterator_insert_after(struct vsir_program_iterator *it, size_t count)
 {
     unsigned int idx = 0;
