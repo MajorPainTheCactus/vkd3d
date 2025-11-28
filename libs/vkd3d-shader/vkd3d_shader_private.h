@@ -49,7 +49,9 @@
 #include "vkd3d_common.h"
 #include "vkd3d_memory.h"
 #include "vkd3d_shader.h"
+
 #include "list.h"
+#include "rbseq.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -1468,47 +1470,73 @@ struct vkd3d_shader_param_allocator
 
 void *shader_param_allocator_get(struct vkd3d_shader_param_allocator *allocator, size_t count);
 
+struct vkd3d_shader_instruction_node
+{
+    struct vkd3d_shader_instruction ins;
+    /* Entry in the instruction array's rbseq. */
+    struct rbseq_entry entry;
+};
+
 struct vkd3d_shader_instruction_array
 {
-    struct vkd3d_shader_instruction *elements;
-    size_t capacity;
-    size_t count;
+    struct rbseq_tree elems;
 };
 
 struct vkd3d_shader_instruction *shader_instruction_array_append(struct vkd3d_shader_instruction_array *array);
 bool shader_instruction_array_insert_at(struct vkd3d_shader_instruction_array *instructions, size_t idx, size_t count);
 
+static inline size_t shader_instruction_array_get_count(const struct vkd3d_shader_instruction_array *array)
+{
+    return rbseq_get_count(&array->elems);
+}
+
 struct vsir_program_iterator
 {
     struct vkd3d_shader_instruction_array *array;
-    size_t idx;
+
+    struct rbseq_entry *entry;
+    bool before_start;
+    bool after_end;
 };
 
 static inline struct vsir_program_iterator vsir_program_iterator(struct vkd3d_shader_instruction_array *array)
 {
-    return (struct vsir_program_iterator){ .array = array };
+    struct vsir_program_iterator it = {0};
+    it.array = array;
+    it.before_start = true;
+    it.after_end = false;
+
+    return it;
 }
 
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_current(
         struct vsir_program_iterator *iterator)
 {
-    if (iterator->idx >= iterator->array->count)
+    if (iterator->before_start || iterator->after_end)
+    {
+        VKD3D_ASSERT(!iterator->entry);
         return NULL;
+    }
 
-    return &iterator->array->elements[iterator->idx];
+    VKD3D_ASSERT(iterator->entry);
+    return &RBSEQ_ENTRY_VALUE(iterator->entry, struct vkd3d_shader_instruction_node, entry)->ins;
 }
 
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_head(
         struct vsir_program_iterator *iterator)
 {
-    iterator->idx = 0;
+    iterator->entry = rbseq_head(iterator->array->elems.root);
+    iterator->before_start = false;
+    iterator->after_end = !iterator->entry;
 
     return vsir_program_iterator_current(iterator);
 }
 
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_tail(struct vsir_program_iterator *iterator)
 {
-    iterator->idx = iterator->array->count - 1;
+    iterator->entry = rbseq_last(iterator->array->elems.root);
+    iterator->before_start = !iterator->entry;
+    iterator->after_end = false;
 
     return vsir_program_iterator_current(iterator);
 }
@@ -1516,8 +1544,10 @@ static inline struct vkd3d_shader_instruction *vsir_program_iterator_tail(struct
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_next(
         struct vsir_program_iterator *iterator)
 {
-    if (iterator->idx < iterator->array->count || iterator->idx == SIZE_MAX)
-        ++iterator->idx;
+    VKD3D_ASSERT(!iterator->after_end);
+    iterator->entry = iterator->before_start ? rbseq_head(iterator->array->elems.root) : rbseq_next(iterator->entry);
+    iterator->before_start = false;
+    iterator->after_end = !iterator->entry;
 
     return vsir_program_iterator_current(iterator);
 }
@@ -1525,19 +1555,34 @@ static inline struct vkd3d_shader_instruction *vsir_program_iterator_next(
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_prev(
         struct vsir_program_iterator *iterator)
 {
-    if (iterator->idx != SIZE_MAX)
-        --iterator->idx;
+    VKD3D_ASSERT(!iterator->before_start);
+    iterator->entry = iterator->after_end ? rbseq_last(iterator->array->elems.root) : rbseq_prev(iterator->entry);
+    iterator->before_start = !iterator->entry;
+    iterator->after_end = false;
 
     return vsir_program_iterator_current(iterator);
 }
 
-/* When insertion takes place, argument `it' is updated to point to the same
- * instruction as before the insertion, but all existing pointers to the same
- * container, as well as any iterators pointing to instructions after the
- * insertion point should be considered invalid. */
+static inline struct vkd3d_shader_instruction *vsir_program_iterator_at(
+        struct vsir_program_iterator *iterator, size_t i)
+{
+    size_t count = shader_instruction_array_get_count(iterator->array);
+    VKD3D_ASSERT(i <= count || i == SIZE_MAX);
+    iterator->entry = (i < count) ? rbseq_get_at(&iterator->array->elems, i) : NULL;
+    iterator->before_start = (i == SIZE_MAX);
+    iterator->after_end = (i == count);
+    return vsir_program_iterator_current(iterator);
+}
+
 static inline bool vsir_program_iterator_insert_after(struct vsir_program_iterator *it, size_t count)
 {
-    return shader_instruction_array_insert_at(it->array, it->idx + 1, count);
+    unsigned int idx = 0;
+
+    VKD3D_ASSERT(!it->after_end);
+
+    if (!it->before_start)
+        idx = rbseq_entry_get_index(it->entry) + 1;
+    return shader_instruction_array_insert_at(it->array, idx, count);
 }
 
 /* When insertion takes place, argument `it' is updated to point to the same
@@ -1547,16 +1592,27 @@ static inline bool vsir_program_iterator_insert_after(struct vsir_program_iterat
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_insert_before(
         struct vsir_program_iterator *it, struct vsir_program_iterator *ins_it, size_t count)
 {
-    VKD3D_ASSERT(it != ins_it);
-    VKD3D_ASSERT(it->idx != SIZE_MAX);
+    unsigned int idx = shader_instruction_array_get_count(it->array);
+    struct rbseq_entry *entry;
 
-    if (!shader_instruction_array_insert_at(it->array, it->idx, count))
+    VKD3D_ASSERT(it != ins_it);
+    VKD3D_ASSERT(!it->before_start);
+
+    if (!it->after_end)
+        idx = rbseq_entry_get_index(it->entry);
+    if (!shader_instruction_array_insert_at(it->array, idx, count))
         return NULL;
 
-    *ins_it = *it;
-    it->idx += count;
+    entry = rbseq_entry_get_at(it->array->elems.root, idx);
+    if (ins_it)
+    {
+        *ins_it = *it;
+        ins_it->before_start = false;
+        ins_it->after_end = false;
+        ins_it->entry = entry;
+    }
 
-    return vsir_program_iterator_current(ins_it);
+    return &RBSEQ_ENTRY_VALUE(entry, struct vkd3d_shader_instruction_node, entry)->ins;
 }
 
 /* When insertion takes place, argument `it' is updated to point to the first
@@ -1565,11 +1621,13 @@ static inline struct vkd3d_shader_instruction *vsir_program_iterator_insert_befo
 static inline struct vkd3d_shader_instruction *vsir_program_iterator_insert_before_and_move(
         struct vsir_program_iterator *it, size_t count)
 {
-    VKD3D_ASSERT(it->idx != SIZE_MAX);
+    struct vkd3d_shader_instruction *ins;
+    struct vsir_program_iterator ins_it;
 
-    if (!shader_instruction_array_insert_at(it->array, it->idx, count))
+    if (!(ins = vsir_program_iterator_insert_before(it, &ins_it, count)))
         return NULL;
-    return vsir_program_iterator_current(it);
+    *it = ins_it;
+    return ins;
 }
 
 static inline void vsir_program_iterator_nop_range(const struct vsir_program_iterator *first,

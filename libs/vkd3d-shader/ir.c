@@ -480,37 +480,36 @@ void *shader_param_allocator_get(struct vkd3d_shader_param_allocator *allocator,
     return params;
 }
 
-static bool shader_instruction_array_reserve(struct vkd3d_shader_instruction_array *array, size_t reserve)
+bool shader_instruction_array_insert_at(struct vkd3d_shader_instruction_array *array,
+        size_t idx, size_t count)
 {
-    if (!vkd3d_array_reserve((void **)&array->elements, &array->capacity, reserve, sizeof(*array->elements)))
+    size_t current_count = shader_instruction_array_get_count(array);
+    struct vkd3d_shader_instruction_node *ins_node;
+
+    VKD3D_ASSERT(idx <= current_count);
+    VKD3D_ASSERT(idx <= current_count);
+
+    for (unsigned int i = 0; i < count; ++i)
     {
-        ERR("Failed to allocate instructions.\n");
-        return false;
+        if (!(ins_node = vkd3d_calloc(1, sizeof(struct vkd3d_shader_instruction_node))))
+        {
+            ERR("Failed to allocate instructions.\n");
+            return false;
+        }
+        rbseq_put_at(&array->elems, idx, &ins_node->entry);
     }
-
-    return true;
-}
-
-bool shader_instruction_array_insert_at(struct vkd3d_shader_instruction_array *array, size_t idx, size_t count)
-{
-    VKD3D_ASSERT(idx <= array->count);
-
-    if (!shader_instruction_array_reserve(array, array->count + count))
-        return false;
-
-    memmove(&array->elements[idx + count], &array->elements[idx], (array->count - idx) * sizeof(*array->elements));
-    memset(&array->elements[idx], 0, count * sizeof(*array->elements));
-    array->count += count;
-
     return true;
 }
 
 struct vkd3d_shader_instruction *shader_instruction_array_append(struct vkd3d_shader_instruction_array *array)
 {
-    if (!shader_instruction_array_insert_at(array, array->count, 1))
-        return NULL;
+    size_t current_count = shader_instruction_array_get_count(array);
+    struct rbseq_entry *entry;
 
-    return &array->elements[array->count - 1];
+    if (!shader_instruction_array_insert_at(array, current_count, 1))
+        return NULL;
+    entry = rbseq_entry_get_at(array->elems.root, current_count);
+    return &RBSEQ_ENTRY_VALUE(entry, struct vkd3d_shader_instruction_node, entry)->ins;
 }
 
 bool vsir_program_add_icb(struct vsir_program *program, struct vkd3d_shader_immediate_constant_buffer *icb)
@@ -581,16 +580,29 @@ static struct vkd3d_shader_src_param *vsir_program_clone_src_params(
     return src_params;
 }
 
-static void shader_instruction_array_destroy(struct vkd3d_shader_instruction_array *array)
+static void instruction_node_destroy(struct rbseq_entry *entry, void *context)
 {
-    vkd3d_free(array->elements);
+    struct vkd3d_shader_instruction_node *ins_node = RBSEQ_ENTRY_VALUE(entry, struct vkd3d_shader_instruction_node, entry);
+
+    vkd3d_free(ins_node);
 }
 
-static bool shader_instruction_array_init(struct vkd3d_shader_instruction_array *array, size_t reserve)
+static void shader_instruction_array_clear_instructions(struct vkd3d_shader_instruction_array *instructions)
+{
+    rbseq_destroy(&instructions->elems, instruction_node_destroy, NULL);
+    memset(&instructions->elems, 0, sizeof(instructions->elems));
+}
+
+static void shader_instruction_array_destroy(struct vkd3d_shader_instruction_array *array)
+{
+    shader_instruction_array_clear_instructions(array);
+}
+
+static bool shader_instruction_array_init(struct vkd3d_shader_instruction_array *array)
 {
     memset(array, 0, sizeof(*array));
 
-    return shader_instruction_array_reserve(array, reserve);
+    return true;
 }
 
 static int convert_parameter_info(const struct vkd3d_shader_compile_info *compile_info,
@@ -669,7 +681,7 @@ bool vsir_program_init(struct vsir_program *program, const struct vkd3d_shader_c
      * code path for chained allocations will be tested if a few shaders need to use it. */
     shader_param_allocator_init(&program->dst_params, reserve - reserve / 8u, sizeof(struct vkd3d_shader_dst_param));
     shader_param_allocator_init(&program->src_params, reserve * 2u, sizeof(struct vkd3d_shader_src_param));
-    if (!shader_instruction_array_init(&program->instructions, reserve))
+    if (!shader_instruction_array_init(&program->instructions))
     {
         if (program->free_parameters)
             vkd3d_free((void *)program->parameters);
@@ -5068,7 +5080,7 @@ static enum vkd3d_result vsir_program_flatten_control_flow_constructs(struct vsi
 
     VKD3D_ASSERT(program->cf_type == VSIR_CF_STRUCTURED);
 
-    shader_instruction_array_init(&flattener.instructions, 0);
+    shader_instruction_array_init(&flattener.instructions);
 
     if ((result = cf_flattener_iterate_instruction_array(&flattener, message_context)) >= 0)
     {
@@ -5135,7 +5147,7 @@ static enum vkd3d_result vsir_program_lower_switch_to_selection_ladder(struct vs
 
     VKD3D_ASSERT(program->cf_type == VSIR_CF_BLOCKS);
 
-    if (!shader_instruction_array_init(&instructions, program->instructions.count))
+    if (!shader_instruction_array_init(&instructions))
         return VKD3D_ERROR_OUT_OF_MEMORY;
 
     /* First subpass: convert SWITCH_MONOLITHIC instructions to
@@ -7423,7 +7435,8 @@ static enum vkd3d_result vsir_cfg_structure_list_emit_loop(struct vsir_cfg *cfg,
 
         src_param_init_temp_bool(&ins->src[0], target->temp_count - 1);
 
-        ins = shader_instruction_array_append(&target->instructions);
+        if (!(ins = shader_instruction_array_append(&target->instructions)))
+            return VKD3D_ERROR_OUT_OF_MEMORY;
         if (!vsir_instruction_init_with_params(cfg->program, ins, &no_loc, VSIR_OP_IEQ, 1, 2))
         {
             vkd3d_shader_instruction_make_nop(ins);
@@ -7660,7 +7673,7 @@ static enum vkd3d_result vsir_program_structurize(struct vsir_program *program,
     target.jump_target_temp_idx = program->temp_count;
     target.temp_count = program->temp_count + 1;
 
-    if (!shader_instruction_array_init(&target.instructions, 0))
+    if (!shader_instruction_array_init(&target.instructions))
         return VKD3D_ERROR_OUT_OF_MEMORY;
 
     for (ins = vsir_program_iterator_head(&it); ins;)
