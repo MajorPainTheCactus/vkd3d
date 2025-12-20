@@ -11128,11 +11128,17 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     struct hlsl_ir_node *instr = &loop->node;
     struct vkd3d_shader_instruction *ins;
     struct vsir_src_operand *src;
+    unsigned int offset;
 
     if (loop->limiter)
     {
-        hlsl_fixme(ctx, &instr->loc, "Loops with user-defined limiter int uniform.");
-        return;
+        VKD3D_ASSERT(loop->limiter->regs[HLSL_REGSET_CONSTINT].allocated);
+        offset = loop->limiter->regs[HLSL_REGSET_CONSTINT].id + loop->limiter_component;
+    }
+    else
+    {
+        VKD3D_ASSERT(ctx->d3d255intconst.allocated);
+        offset = ctx->d3d255intconst.id;
     }
 
     if (!(ins = generate_vsir_add_program_instruction(ctx, program, &instr->loc, VSIR_OP_REP, 0, 1)))
@@ -11141,7 +11147,7 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     vsir_src_operand_init(src, VSIR_REGISTER_CONSTINT, VSIR_DATA_I32, 1);
     src->reg.dimension = VSIR_DIMENSION_VEC4;
     src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
-    src->reg.idx[0].offset = ctx->d3d255intconst.id;
+    src->reg.idx[0].offset = offset;
 
     sm1_generate_vsir_block(ctx, &loop->body, program);
 
