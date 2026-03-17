@@ -686,7 +686,7 @@ if(sm>=4) write cbv-0 (0) i32(8)
 if(sm>=4) write cbv-0 (1) f32(3000.0)
 draw quad
 % fxc/d3dcompiler miscompiles on SM<4, resulting in f32(3036, 3036, 3036, 8)
-todo(sm<4) winbug(sm<4) probe (0, 0) f32(3036, 3036, 3036, 9)
+winbug(sm<4) probe (0, 0) f32(3036, 3036, 3036, 9)
 
 if(sm<4) write cbv-f32 (0) f32(4000.0)
 if(sm<4) write cbv-i32 (0) i32(30)
@@ -795,8 +795,8 @@ probe (0, 0) f32(1.5, 1.5, 1.5, 4.0)
 [require]
 shader model >= 3.0
 
-% Side-effects in the conditional are ignored for the last iteration when there
-% is a limiter.
+% In fxc, in SM1, side-effects in the conditional are ignored for the last
+% iteration when there is a limiter, this is a miscompilation.
 [pixel shader]
 // In SM3, this gets i0.x as int, and c0.x as float.
 int limit;
@@ -817,8 +817,7 @@ if(sm<4) write cbv-i32 (0) i32(7, 0, 0, 0)
 if(sm<4) write cbv-f32 (0) f32(7.0, 0, 0, 0)
 if(sm>=4) write cbv-0 (0) i32(7)
 todo(msl & sm>=6) draw quad
-if(sm<4) probe (0, 0) f32(28, 28, 28, 7)
-if(sm>=4) probe (0, 0) f32(28, 28, 28, 8)
+winbug(sm<4) probe (0, 0) f32(28, 28, 28, 8)
 
 % Same as previous test but with a constant instead of a uniform.
 [pixel shader]
@@ -838,7 +837,7 @@ float4 main() : sv_target
 todo(msl & sm>=6) draw quad
 probe (0, 0) f32(28, 28, 28, 8)
 
-% Last call to fun() is not performed on SM1.
+% In fxc the last call to fun() is not performed on SM1.
 [pixel shader]
 int limit;
 
@@ -865,8 +864,8 @@ float4 main() : sv_target
 if(sm<4) write cbv-i32 (0) i32(13, 0, 0, 0)
 if(sm>=4) write cbv-0 (0) i32(13)
 todo(msl & sm>=6) draw quad
-if(sm<4) probe (0, 0) f32(78, 78, 1200, 13)
-if(sm>=4) probe (0, 0) f32(78, 78, 1300, 13)
+bug(mvk & sm<4) winbug(sm<4) probe (0, 0) f32(78, 78, 1300, 13)
+% ^ We get f32(156, 156, 1300, 13) on SM3 on mvk.
 
 % In contrast, the last side-effect happens on loops with a constant maximum
 % number of iterations.

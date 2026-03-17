@@ -15383,6 +15383,95 @@ static bool mark_iterator_loads(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr
     return false;
 }
 
+static void loop_add_last_sideeffects_mark_breaks(struct hlsl_ctx *ctx,
+        struct hlsl_block *block, struct hlsl_ir_var *broken)
+{
+    struct hlsl_ir_node *instr, *next, *const_false, *store;
+
+    LIST_FOR_EACH_ENTRY_SAFE(instr, next, &block->instrs, struct hlsl_ir_node, entry)
+    {
+        switch (instr->type)
+        {
+            case HLSL_IR_IF:
+                loop_add_last_sideeffects_mark_breaks(ctx, &hlsl_ir_if(instr)->then_block, broken);
+                loop_add_last_sideeffects_mark_breaks(ctx, &hlsl_ir_if(instr)->else_block, broken);
+                break;
+
+            case HLSL_IR_JUMP:
+                if (hlsl_ir_jump(instr)->type == HLSL_IR_JUMP_BREAK)
+                {
+                    if (!(const_false = hlsl_new_bool_constant(ctx, false, &instr->loc)))
+                        return;
+                    list_add_before(&instr->entry, &const_false->entry);
+
+                    if (!(store = hlsl_new_simple_store(ctx, broken, const_false)))
+                        return;
+                    list_add_before(&instr->entry, &store->entry);
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+/* On loops with a limiter, the loop body is repeated a number of times given
+ * by the limiter's value, but this alone fails to account for the side-effects
+ * of the last conditional check. To avoid this miscompilation, a copy of the
+ * instructions before the loop conditional is added after the loop. */
+static void loop_add_last_sideeffects(struct hlsl_ctx *ctx, struct hlsl_ir_loop *loop)
+{
+    const struct vkd3d_shader_location *loc = &loop->node.loc;
+    struct hlsl_ir_node *const_true, *store, *iff, *instr, *next;
+    struct hlsl_block iter_block;
+    struct hlsl_ir_var *broken;
+    struct hlsl_ir_load *load;
+    bool stop;
+
+    /* Get a block with the instructions until the loop conditional. */
+    if (!hlsl_clone_block(ctx, &iter_block, &loop->body))
+        return;
+    hlsl_transform_ir(ctx, clear_original_indexes_field, &iter_block, NULL);
+
+    stop = false;
+    LIST_FOR_EACH_ENTRY_SAFE_REV(instr, next, &iter_block.instrs, struct hlsl_ir_node, entry)
+    {
+        if (instr->type == HLSL_IR_IF && hlsl_ir_if(instr)->is_loop_conditional)
+            stop = true;
+
+        list_remove(&instr->entry);
+        hlsl_free_instr(instr);
+        if (stop)
+            break;
+    }
+
+    if (!(broken = hlsl_new_synthetic_var(ctx, "limiter-break",
+            hlsl_get_scalar_type(ctx, HLSL_TYPE_BOOL), loc)))
+        goto done;
+
+    if (!(const_true = hlsl_new_bool_constant(ctx, true, loc)))
+        goto done;
+    list_add_before(&loop->node.entry, &const_true->entry);
+
+    if (!(store = hlsl_new_simple_store(ctx, broken, const_true)))
+        goto done;
+    list_add_before(&loop->node.entry, &store->entry);
+
+    loop_add_last_sideeffects_mark_breaks(ctx, &loop->body, broken);
+
+    if (!(load = hlsl_new_var_load(ctx, broken, loc)))
+        goto done;
+    list_add_after(&loop->node.entry, &load->node.entry);
+
+    if (!(iff = hlsl_new_if(ctx, &load->node, &iter_block, NULL, HLSL_IF_FLATTEN_DEFAULT, false, loc)))
+        goto done;
+    list_add_after(&load->node.entry, &iff->entry);
+
+done:
+    hlsl_block_cleanup(&iter_block);
+}
+
 static bool simplify_loop_invariants(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
 {
     struct loop_invariant_context *invariant_ctx = context;
@@ -15552,7 +15641,10 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
     if (identify_limiter)
     {
         if (loop->limiter)
+        {
+            loop_add_last_sideeffects(ctx, loop);
             hlsl_transform_ir(ctx, simplify_loop_invariants, &loop->body, &invariant_ctx);
+        }
         hlsl_transform_ir(ctx, clear_original_indexes_field, &loop->body, NULL);
     }
     else
