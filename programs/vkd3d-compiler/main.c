@@ -72,6 +72,7 @@ enum
     OPTION_CHILD_EFFECT,
     OPTION_ENTRY,
     OPTION_FRAGMENT_COORDINATE_ORIGIN,
+    OPTION_IEEE_754_FP,
     OPTION_INCLUDE_EMPTY_BUFFERS,
     OPTION_MATRIX_STORAGE_ORDER,
     OPTION_OUTPUT,
@@ -270,6 +271,9 @@ static void print_usage(const char *program_name)
         "                        'colour', 'indent', 'offsets', 'header', 'raw-ids',\n"
         "                        and 'signatures'. The 'indent' and 'header' flags are\n"
         "                        enabled by default.\n"
+        "  --ieee-754-fp         When compiling HLSL sources, enforce IEEE 754 floating-point\n"
+        "                        rules, avoiding optimizations that might disregard NaN or\n"
+        "                        Infinity values.\n"
         "  --fragment-coordinate-origin=<origin>\n"
         "                        Specify the origin of fragment coordinates for SPIR-V\n"
         "                        targets. Valid values are 'upper-left' (default) and\n"
@@ -551,6 +555,7 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"child-effect",               no_argument,       NULL, OPTION_CHILD_EFFECT},
         {"entry",                      required_argument, NULL, OPTION_ENTRY},
         {"fragment-coordinate-origin", required_argument, NULL, OPTION_FRAGMENT_COORDINATE_ORIGIN},
+        {"ieee-754-fp",                no_argument,       NULL, OPTION_IEEE_754_FP},
         {"fx-include-empty-buffers",   no_argument,       NULL, OPTION_INCLUDE_EMPTY_BUFFERS},
         {"matrix-storage-order",       required_argument, NULL, OPTION_MATRIX_STORAGE_ORDER},
         {"output",                     required_argument, NULL, OPTION_OUTPUT},
@@ -612,6 +617,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                     return false;
                 }
                 add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_FRAGMENT_COORDINATE_ORIGIN, origin);
+                break;
+
+            case OPTION_IEEE_754_FP:
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP, 1);
                 break;
 
             case 'h':

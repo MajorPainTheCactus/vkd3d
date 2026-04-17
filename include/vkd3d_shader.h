@@ -419,6 +419,15 @@ enum vkd3d_shader_compile_option_name
      */
     VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64 = 0x00000010,
 
+    /**
+     * If \a value is nonzero, when compiling HLSL sources, enforce IEEE 754
+     * floating-point rules, avoiding optimizations that might disregard NaN or
+     * Infinity values.
+     *
+     * \since 2.1
+     */
+    VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP = 0x00000011,
+
     VKD3D_FORCE_32_BIT_ENUM(VKD3D_SHADER_COMPILE_OPTION_NAME),
 };
 

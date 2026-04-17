@@ -3160,6 +3160,7 @@ static struct spirv_compiler *spirv_compiler_create(struct vsir_program *program
             case VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16:
             case VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32:
             case VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64:
+            case VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP:
                 /* Explicitly ignored for this target. */
                 break;
 
