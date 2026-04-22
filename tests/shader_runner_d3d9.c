@@ -144,6 +144,7 @@ static bool init_test_context(struct d3d9_shader_runner *runner)
     if (identifier.VendorId == 0x1414 && identifier.DeviceId == 0x008c)
     {
         trace("Using WARP device.\n");
+        runner->caps.shader_caps[SHADER_CAP_INF_NAN_PRESERVE] = true;
         runner->caps.tags[SHADER_RUNNER_TAG_WARP].present = true;
     }
     else if (identifier.VendorId == 0x10de)

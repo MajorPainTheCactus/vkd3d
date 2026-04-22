@@ -582,6 +582,7 @@ static const char *const shader_cap_strings[] =
     [SHADER_CAP_FLOAT64]             = "float64",
     [SHADER_CAP_FOG]                 = "fog",
     [SHADER_CAP_GEOMETRY_SHADER]     = "geometry-shader",
+    [SHADER_CAP_INF_NAN_PRESERVE]    = "inf-nan-preserve",
     [SHADER_CAP_INT64]               = "int64",
     [SHADER_CAP_MIN_LOD_CLAMP]       = "min-lod-clamp",
     [SHADER_CAP_NATIVE_16_BIT]       = "native-16-bit",
