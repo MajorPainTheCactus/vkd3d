@@ -427,6 +427,15 @@ enum vkd3d_shader_compile_option_name
      * \since 2.1
      */
     VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP = 0x00000011,
+    /**
+     * If \a value is nonzero, when available, include directives for the target
+     * platform so that when the shader is executed, NaNs, INFs, and zero signs
+     * are preserved.
+     * For SPIR-V this means adding the SignedZeroInfNanPreserve execution mode.
+     *
+     * \since 2.1
+     */
+    VKD3D_SHADER_COMPILE_OPTION_INF_NAN_PRESERVE = 0x00000012,
 
     VKD3D_FORCE_32_BIT_ENUM(VKD3D_SHADER_COMPILE_OPTION_NAME),
 };

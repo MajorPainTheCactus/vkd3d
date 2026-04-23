@@ -2590,7 +2590,8 @@ static bool vkd3d_spirv_compile_module(struct vkd3d_spirv_builder *builder,
     if (vkd3d_spirv_capability_is_enabled(builder, SpvCapabilityShaderViewportIndexLayerEXT))
         vkd3d_spirv_build_op_extension(&stream, "SPV_EXT_shader_viewport_index_layer");
     if (vkd3d_spirv_capability_is_enabled(builder, SpvCapabilityDenormPreserve)
-            || vkd3d_spirv_capability_is_enabled(builder, SpvCapabilityDenormFlushToZero))
+            || vkd3d_spirv_capability_is_enabled(builder, SpvCapabilityDenormFlushToZero)
+            || vkd3d_spirv_capability_is_enabled(builder, SpvCapabilitySignedZeroInfNanPreserve))
         vkd3d_spirv_build_op_extension(&stream, "SPV_KHR_float_controls");
 
     if (builder->ext_instr_set_glsl_450)
@@ -2946,6 +2947,7 @@ struct spirv_compiler
     bool ssbo_uavs;
     bool uav_read_without_format;
     SpvExecutionMode fragment_coordinate_origin;
+    bool inf_nan_preserve;
 
     struct rb_tree symbol_table;
     uint32_t temp_id;
@@ -3150,6 +3152,10 @@ static struct spirv_compiler *spirv_compiler_create(struct vsir_program *program
 
             case VKD3D_SHADER_COMPILE_OPTION_FEATURE:
                 compiler->features = option->value;
+                break;
+
+            case VKD3D_SHADER_COMPILE_OPTION_INF_NAN_PRESERVE:
+                compiler->inf_nan_preserve = option->value;
                 break;
 
             case VKD3D_SHADER_COMPILE_OPTION_PACK_MATRIX_ORDER:
@@ -6187,6 +6193,23 @@ static void spirv_compiler_emit_denormal_mode(struct spirv_compiler *compiler,
     }
 }
 
+static void spirv_compiler_emit_signed_zero_inf_nan_preserve(
+        struct spirv_compiler *compiler, unsigned int bit_width)
+{
+    if (!compiler->inf_nan_preserve)
+        return;
+
+    if (!spirv_compiler_is_target_extension_supported(compiler,
+            VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS))
+    {
+        spirv_compiler_error(compiler, VKD3D_SHADER_ERROR_SPV_UNSUPPORTED_FEATURE,
+                "Cannot emit signedZeroInfNanPreserve mode for %u-bit floats. "
+                "The target environment does not support float controls.", bit_width);
+        return;
+    }
+    spirv_compiler_emit_execution_mode(compiler, SpvExecutionModeSignedZeroInfNanPreserve, &bit_width, 1);
+}
+
 static void spirv_compiler_emit_global_flags(struct spirv_compiler *compiler, enum vsir_global_flags flags)
 {
     static const uint64_t ignored_flags = VKD3DSGF_REFACTORING_ALLOWED
@@ -6212,6 +6235,10 @@ static void spirv_compiler_emit_global_flags(struct spirv_compiler *compiler, en
         flags &= ~VKD3DSGF_ENABLE_MINIMUM_PRECISION;
     }
 
+    if (compiler->inf_nan_preserve)
+        vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilitySignedZeroInfNanPreserve);
+    spirv_compiler_emit_signed_zero_inf_nan_preserve(compiler, 32);
+
     spirv_compiler_emit_denormal_mode(compiler, 32, compiler->program->f32_denormal_mode);
 
     if (flags & (VKD3DSGF_ENABLE_DOUBLE_PRECISION_FLOAT_OPS | VKD3DSGF_ENABLE_11_1_DOUBLE_EXTENSIONS))
@@ -6220,6 +6247,7 @@ static void spirv_compiler_emit_global_flags(struct spirv_compiler *compiler, en
         {
             vkd3d_spirv_enable_capability(&compiler->spirv_builder, SpvCapabilityFloat64);
             spirv_compiler_emit_denormal_mode(compiler, 64, compiler->program->f64_denormal_mode);
+            spirv_compiler_emit_signed_zero_inf_nan_preserve(compiler, 64);
         }
         else
         {
