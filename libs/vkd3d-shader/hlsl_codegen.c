@@ -2094,25 +2094,31 @@ done:
 
 /* Allocate a unique, ordered index to each instruction, which will be used for
  * copy propagation and computing liveness ranges.
- * Index 0 means unused, so start at 1. */
-static unsigned int index_instructions(struct hlsl_block *block, unsigned int index)
+ * Index 0 means unused, so start at 1.
+ * If 'original' is true, the instruction's original_index will be initialized
+ * instead.*/
+static unsigned int index_instructions(struct hlsl_block *block, unsigned int index, bool original)
 {
     struct hlsl_ir_node *instr;
 
     LIST_FOR_EACH_ENTRY(instr, &block->instrs, struct hlsl_ir_node, entry)
     {
-        instr->index = index++;
+        if (!original)
+            instr->index = index++;
+        else
+            hlsl_add_original_index(instr, index++);
 
         if (instr->type == HLSL_IR_IF)
         {
             struct hlsl_ir_if *iff = hlsl_ir_if(instr);
-            index = index_instructions(&iff->then_block, index);
-            index = index_instructions(&iff->else_block, index);
+            index = index_instructions(&iff->then_block, index, original);
+            index = index_instructions(&iff->else_block, index, original);
         }
         else if (instr->type == HLSL_IR_LOOP)
         {
-            index = index_instructions(&hlsl_ir_loop(instr)->body, index);
-            hlsl_ir_loop(instr)->next_index = index;
+            index = index_instructions(&hlsl_ir_loop(instr)->body, index, original);
+            if (!original)
+                hlsl_ir_loop(instr)->next_index = index;
         }
         else if (instr->type == HLSL_IR_SWITCH)
         {
@@ -2121,7 +2127,7 @@ static unsigned int index_instructions(struct hlsl_block *block, unsigned int in
 
             LIST_FOR_EACH_ENTRY(c, &s->cases, struct hlsl_ir_switch_case, entry)
             {
-                index = index_instructions(&c->body, index);
+                index = index_instructions(&c->body, index, original);
             }
         }
     }
@@ -3264,7 +3270,7 @@ bool hlsl_copy_propagation_execute(struct hlsl_ctx *ctx, struct hlsl_block *bloc
     if (ctx->result)
         return false;
 
-    index_instructions(block, 1);
+    index_instructions(block, 1, false);
 
     copy_propagation_state_init(&state, ctx);
 
@@ -6668,7 +6674,7 @@ static void compute_liveness(struct hlsl_ctx *ctx, struct hlsl_block *body)
     if (ctx->result)
         return;
 
-    index_instructions(body, 1);
+    index_instructions(body, 1, false);
 
     LIST_FOR_EACH_ENTRY(scope, &ctx->scopes, struct hlsl_scope, entry)
     {
@@ -15073,7 +15079,7 @@ static void loop_unrolling_simplify(struct hlsl_ctx *ctx, struct hlsl_block *blo
 
         progress = simplify_exprs(ctx, block);
 
-        current_index = index_instructions(block, *index);
+        current_index = index_instructions(block, *index, false);
         progress |= copy_propagation_transform_block(ctx, block, state);
 
         progress |= replace_ir(ctx, fold_swizzle_chains, block);
@@ -15288,7 +15294,7 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
     copy_propagation_state_init(&state, ctx);
 
     state.stop = &loop->node;
-    index_instructions(block, 2);
+    index_instructions(block, 2, false);
     copy_propagation_transform_block(ctx, block, &state);
     state.stopped = false;
     index = loop->node.index;
