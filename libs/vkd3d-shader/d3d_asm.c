@@ -47,6 +47,7 @@ struct vkd3d_d3d_asm_compiler
 {
     struct vkd3d_string_buffer buffer;
     struct vkd3d_shader_version shader_version;
+    enum vsir_normalisation_level normalisation_level;
     struct vkd3d_d3d_asm_colours colours;
     enum vsir_asm_flags flags;
     const struct vkd3d_shader_instruction *current;
@@ -724,6 +725,12 @@ static void shader_print_operand(struct vkd3d_d3d_asm_compiler *compiler, const 
 
     static const char * const rastout_reg_names[] = {"oPos", "oFog", "oPts"};
     static const char * const misctype_reg_names[] = {"vPos", "vFace"};
+
+    /* After IO normalization, the register's signature is in the last index
+     * for IO registers, so make that one have optional brackets instead. */
+    if (compiler->normalisation_level >= VSIR_NORMALISED_SM6
+            && (reg->type == VKD3DSPR_INPUT || reg->type == VKD3DSPR_OUTPUT || reg->type == VKD3DSPR_PATCHCONST))
+        optional_brackets_index = reg->idx_count - 1;
 
     vkd3d_string_buffer_printf(buffer, "%s%s", prefix,
             reg->type == VKD3DSPR_LABEL ? compiler->colours.label : compiler->colours.reg);
@@ -2048,6 +2055,7 @@ enum vkd3d_result d3d_asm_compile(struct vsir_program *program, const struct vkd
     struct vkd3d_d3d_asm_compiler compiler =
     {
         .flags = flags,
+        .normalisation_level = program->normalisation_level,
     };
     struct vkd3d_shader_instruction *ins;
     enum vkd3d_result result = VKD3D_OK;
