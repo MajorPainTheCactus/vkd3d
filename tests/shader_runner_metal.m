@@ -1353,6 +1353,8 @@ static bool metal_runner_init(struct metal_runner *runner)
     runner->caps.shader_caps[SHADER_CAP_DESCRIPTORS] = true;
     runner->caps.shader_caps[SHADER_CAP_STENCIL_EXPORT] = true;
     runner->caps.shader_caps[SHADER_CAP_RT_VP_ARRAY_INDEX] = true;
+    /* Since the default mathMode compile option is MTLMathMode.relaxed. */
+    runner->caps.shader_caps[SHADER_CAP_INF_NAN_PRESERVE] = true;
 
     runner->caps.tags[SHADER_RUNNER_TAG_MSL].present = true;
 

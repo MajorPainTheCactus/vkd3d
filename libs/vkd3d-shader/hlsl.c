@@ -5225,6 +5225,10 @@ static bool hlsl_ctx_init(struct hlsl_ctx *ctx, struct vkd3d_shader_source_list 
                 ctx->include_empty_buffers = option->value;
                 break;
 
+            case VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP:
+                ctx->enforce_ieee_754_fp = option->value;
+                break;
+
             default:
                 break;
         }

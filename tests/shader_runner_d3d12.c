@@ -1209,6 +1209,7 @@ static void d3d12_runner_init_caps(struct d3d12_shader_runner *runner,
     if (is_geometry_shader_supported(device))
         runner->caps.shader_caps[SHADER_CAP_GEOMETRY_SHADER] = true;
     runner->caps.shader_caps[SHADER_CAP_INT64] = options1.Int64ShaderOps;
+    runner->caps.shader_caps[SHADER_CAP_INF_NAN_PRESERVE] = true;
     runner->caps.shader_caps[SHADER_CAP_MIN_LOD_CLAMP] = true;
     runner->caps.shader_caps[SHADER_CAP_ROV] = options.ROVsSupported;
     runner->caps.shader_caps[SHADER_CAP_RT_VP_ARRAY_INDEX]

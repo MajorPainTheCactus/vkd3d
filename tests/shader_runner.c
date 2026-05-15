@@ -582,6 +582,7 @@ static const char *const shader_cap_strings[] =
     [SHADER_CAP_FLOAT64]             = "float64",
     [SHADER_CAP_FOG]                 = "fog",
     [SHADER_CAP_GEOMETRY_SHADER]     = "geometry-shader",
+    [SHADER_CAP_INF_NAN_PRESERVE]    = "inf-nan-preserve",
     [SHADER_CAP_INT64]               = "int64",
     [SHADER_CAP_MIN_LOD_CLAMP]       = "min-lod-clamp",
     [SHADER_CAP_NATIVE_16_BIT]       = "native-16-bit",
@@ -656,6 +657,7 @@ static void parse_require_directive(struct shader_runner *runner, const char *li
             { D3DCOMPILE_PACK_MATRIX_ROW_MAJOR, "row-major" },
             { D3DCOMPILE_PACK_MATRIX_COLUMN_MAJOR, "column-major" },
             { D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, "backcompat" },
+            { D3DCOMPILE_IEEE_STRICTNESS, "ieee-strictness" },
             { D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES, "unbounded-descriptor-arrays" },
         };
 

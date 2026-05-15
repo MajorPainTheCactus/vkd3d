@@ -70,7 +70,9 @@ enum
     OPTION_CHILD_EFFECT,
     OPTION_ENTRY,
     OPTION_FRAGMENT_COORDINATE_ORIGIN,
+    OPTION_IEEE_754_FP,
     OPTION_INCLUDE_EMPTY_BUFFERS,
+    OPTION_INF_NAN_PRESERVE,
     OPTION_MATRIX_STORAGE_ORDER,
     OPTION_OUTPUT,
     OPTION_PRINT_SOURCE_TYPES,
@@ -213,6 +215,9 @@ static void print_usage(const char *program_name)
         "                        'colour', 'indent', 'offsets', 'header', 'raw-ids',\n"
         "                        and 'signatures'. The 'indent' and 'header' flags are\n"
         "                        enabled by default.\n"
+        "  --ieee-754-fp         When compiling HLSL sources, enforce IEEE 754 floating-point\n"
+        "                        rules, avoiding optimizations that might disregard NaN or\n"
+        "                        Infinity values.\n"
         "  --fragment-coordinate-origin=<origin>\n"
         "                        Specify the origin of fragment coordinates for SPIR-V\n"
         "                        targets. Valid values are 'upper-left' (default) and\n"
@@ -221,6 +226,9 @@ static void print_usage(const char *program_name)
         "  --fx-include-empty-buffers\n"
         "                        Write empty constant buffers descriptions. This option\n"
         "                        is only meaningful for fx_4_0 and fx_4_1 profiles.\n"
+        "  --inf-nan-preserve    When available, include directives for the target platform\n"
+        "                        so that when the shader is executed, NaNs, INFs, and zero\n"
+        "                        signs are preserved.\n"
         "  --matrix-storage-order=<order>\n"
         "                        Specify the default matrix storage order. Valid values\n"
         "                        are 'column' (default) and 'row'.\n"
@@ -494,6 +502,7 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"child-effect",               no_argument,       NULL, OPTION_CHILD_EFFECT},
         {"entry",                      required_argument, NULL, OPTION_ENTRY},
         {"fragment-coordinate-origin", required_argument, NULL, OPTION_FRAGMENT_COORDINATE_ORIGIN},
+        {"ieee-754-fp",                no_argument,       NULL, OPTION_IEEE_754_FP},
         {"fx-include-empty-buffers",   no_argument,       NULL, OPTION_INCLUDE_EMPTY_BUFFERS},
         {"matrix-storage-order",       required_argument, NULL, OPTION_MATRIX_STORAGE_ORDER},
         {"output",                     required_argument, NULL, OPTION_OUTPUT},
@@ -504,6 +513,7 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"strip-debug",                no_argument,       NULL, OPTION_STRIP_DEBUG},
         {"version",                    no_argument,       NULL, OPTION_VERSION},
         {"semantic-compat-map",        no_argument,       NULL, OPTION_SEMANTIC_COMPAT_MAP},
+        {"inf-nan-preserve",           no_argument,       NULL, OPTION_INF_NAN_PRESERVE},
         {NULL,                         0,                 NULL, 0},
     };
 
@@ -557,6 +567,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                 add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_FRAGMENT_COORDINATE_ORIGIN, origin);
                 break;
 
+            case OPTION_IEEE_754_FP:
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP, 1);
+                break;
+
             case 'h':
             case OPTION_HELP:
                 options->print_help = true;
@@ -569,6 +583,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
 
             case OPTION_INCLUDE_EMPTY_BUFFERS:
                 add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_INCLUDE_EMPTY_BUFFERS_IN_EFFECTS, 1);
+                break;
+
+            case OPTION_INF_NAN_PRESERVE:
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_INF_NAN_PRESERVE, 1);
                 break;
 
             case OPTION_MATRIX_STORAGE_ORDER:
@@ -736,6 +754,7 @@ int main(int argc, char **argv)
 {
     struct vkd3d_shader_spirv_target_info spirv_target_info = {0};
     struct vkd3d_shader_hlsl_source_info hlsl_source_info = {0};
+    enum vkd3d_shader_spirv_extension spirv_extensions[1];
     struct vkd3d_shader_code output_code, source = { 0 };
     bool close_input = false, close_output = false;
     struct vkd3d_shader_compile_info info = {0};
@@ -903,6 +922,17 @@ int main(int argc, char **argv)
     spirv_target_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO;
     spirv_target_info.entry_point = options.entry_point;
     spirv_target_info.environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0;
+
+    spirv_target_info.extensions = spirv_extensions;
+    spirv_target_info.extension_count = 0;
+
+    for (unsigned int i = 0; i < info.option_count; ++i)
+    {
+        const struct vkd3d_shader_compile_option *option = &info.options[i];
+
+        if (option->name == VKD3D_SHADER_COMPILE_OPTION_INF_NAN_PRESERVE && option->value)
+            spirv_extensions[spirv_target_info.extension_count++] = VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS;
+    }
 
     if (options.preprocess_only)
         ret = vkd3d_shader_preprocess(&info, &output_code, &messages);

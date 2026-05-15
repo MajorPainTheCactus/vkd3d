@@ -504,10 +504,10 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
     struct vkd3d_shader_push_constant_buffer push_constants[MAX_UNIFORM_BUFFERS];
     struct vkd3d_shader_resource_binding bindings[MAX_RESOURCES + MAX_SAMPLERS];
-    enum vkd3d_shader_spirv_extension spirv_extensions[4];
+    enum vkd3d_shader_spirv_extension spirv_extensions[5];
     struct vkd3d_shader_varying_map varying_map[12];
     struct vkd3d_shader_resource_binding *binding;
-    struct vkd3d_shader_compile_option options[3];
+    struct vkd3d_shader_compile_option options[4];
     struct vkd3d_shader_parameter1 parameters[41];
     uint32_t offset, size;
     unsigned int i;
@@ -523,6 +523,8 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
         options[2].value = VKD3D_SHADER_COMPILE_OPTION_TYPED_UAV_READ_FORMAT_UNKNOWN;
     else
         options[2].value = VKD3D_SHADER_COMPILE_OPTION_TYPED_UAV_READ_FORMAT_R32;
+    options[3].name = VKD3D_SHADER_COMPILE_OPTION_INF_NAN_PRESERVE;
+    options[3].value = (runner->r.require_shader_caps[SHADER_CAP_INF_NAN_PRESERVE]);
 
     info.next = &spirv_info;
     info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
@@ -586,6 +588,8 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
         spirv_extensions[spirv_info.extension_count++] = VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER;
     if (runner->caps.shader_caps[SHADER_CAP_STENCIL_EXPORT])
         spirv_extensions[spirv_info.extension_count++] = VKD3D_SHADER_SPIRV_EXTENSION_EXT_STENCIL_EXPORT;
+    if (runner->caps.shader_caps[SHADER_CAP_INF_NAN_PRESERVE])
+        spirv_extensions[spirv_info.extension_count++] = VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS;
     if (runner->demote_to_helper_invocation)
         spirv_extensions[spirv_info.extension_count++] = VKD3D_SHADER_SPIRV_EXTENSION_EXT_DEMOTE_TO_HELPER_INVOCATION;
 
@@ -1923,6 +1927,7 @@ static bool check_device_extensions(struct vulkan_shader_runner *runner,
         {VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME},
         {VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME},
         {VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME, true},
+        {VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME},
         {VK_KHR_MAINTENANCE1_EXTENSION_NAME, true},
         {VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME},
     };
@@ -1956,6 +1961,8 @@ static bool check_device_extensions(struct vulkan_shader_runner *runner,
                 runner->caps.shader_caps[SHADER_CAP_STENCIL_EXPORT] = true;
             if (!strcmp(name, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME))
                 runner->caps.shader_caps[SHADER_CAP_RT_VP_ARRAY_INDEX] = true;
+            if (!strcmp(name, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME))
+                runner->caps.shader_caps[SHADER_CAP_INF_NAN_PRESERVE] = true;
             if (!strcmp(name, VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME))
                 runner->demote_to_helper_invocation = true;
             if (!strcmp(name, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME))
