@@ -143,7 +143,8 @@ enum hlsl_regset
     HLSL_REGSET_STREAM_OUTPUTS,
     HLSL_REGSET_LAST_OBJECT = HLSL_REGSET_STREAM_OUTPUTS,
     HLSL_REGSET_NUMERIC,
-    HLSL_REGSET_LAST = HLSL_REGSET_NUMERIC,
+    HLSL_REGSET_CONSTINT,
+    HLSL_REGSET_LAST = HLSL_REGSET_CONSTINT,
 };
 
 enum hlsl_array_type
@@ -345,6 +346,12 @@ enum hlsl_ir_node_type
     HLSL_IR_STATEBLOCK_CONSTANT,
 };
 
+struct hlsl_uint32_node
+{
+    struct hlsl_uint32_node *next;
+    uint32_t value;
+};
+
 /* Common data for every type of IR instruction node. */
 struct hlsl_ir_node
 {
@@ -372,6 +379,11 @@ struct hlsl_ir_node
     unsigned int index, last_read;
     /* Temp. register allocated to store the result of this instruction (if any). */
     struct hlsl_reg reg;
+    /* Linked list of alternative instruction indexes, that is copied over to
+     * clones of this instruction, and also when this instruction is replaced by
+     * another. This allows to keep track of which instruction(s) corresponds to
+     * this one on an original block, even after several transformation passes. */
+    struct hlsl_uint32_node *original_indexes;
 };
 
 struct hlsl_block
@@ -1700,6 +1712,8 @@ void hlsl_free_ir_switch_case(struct hlsl_ir_switch_case *c);
 
 void hlsl_ctx_init_entry_function_attributes(struct hlsl_ctx *ctx);
 
+bool hlsl_add_original_index(struct hlsl_ir_node *instr, unsigned int index);
+void hlsl_free_original_indexes(struct hlsl_ir_node *instr);
 void hlsl_replace_node(struct hlsl_ir_node *old, struct hlsl_ir_node *new);
 
 void hlsl_free_attribute(struct hlsl_attribute *attr);

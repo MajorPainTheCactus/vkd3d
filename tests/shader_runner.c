@@ -1633,8 +1633,9 @@ static void parse_test_directive(struct shader_runner *runner, const char *line)
         }
 
         /* For tests whose results are inconsistent across Windows D3D
-         * implementations/drivers, but we want to run to verify that our
-         * implementation behaves as we expect. */
+         * implementations/drivers, or that blatantly miscompile on Windows,
+         * but we want to run to verify that our implementation behaves as we
+         * expect. */
         if (match_string_with_args(runner, line, "winbug", &line))
         {
             if (runner->caps->tags[SHADER_RUNNER_TAG_WINDOWS].present)

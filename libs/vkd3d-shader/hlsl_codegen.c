@@ -2122,25 +2122,31 @@ done:
 
 /* Allocate a unique, ordered index to each instruction, which will be used for
  * copy propagation and computing liveness ranges.
- * Index 0 means unused, so start at 1. */
-static unsigned int index_instructions(struct hlsl_block *block, unsigned int index)
+ * Index 0 means unused, so start at 1.
+ * If 'original' is true, the instruction's original_index will be initialized
+ * instead.*/
+static unsigned int index_instructions(struct hlsl_block *block, unsigned int index, bool original)
 {
     struct hlsl_ir_node *instr;
 
     LIST_FOR_EACH_ENTRY(instr, &block->instrs, struct hlsl_ir_node, entry)
     {
-        instr->index = index++;
+        if (!original)
+            instr->index = index++;
+        else
+            hlsl_add_original_index(instr, index++);
 
         if (instr->type == HLSL_IR_IF)
         {
             struct hlsl_ir_if *iff = hlsl_ir_if(instr);
-            index = index_instructions(&iff->then_block, index);
-            index = index_instructions(&iff->else_block, index);
+            index = index_instructions(&iff->then_block, index, original);
+            index = index_instructions(&iff->else_block, index, original);
         }
         else if (instr->type == HLSL_IR_LOOP)
         {
-            index = index_instructions(&hlsl_ir_loop(instr)->body, index);
-            hlsl_ir_loop(instr)->next_index = index;
+            index = index_instructions(&hlsl_ir_loop(instr)->body, index, original);
+            if (!original)
+                hlsl_ir_loop(instr)->next_index = index;
         }
         else if (instr->type == HLSL_IR_SWITCH)
         {
@@ -2149,7 +2155,7 @@ static unsigned int index_instructions(struct hlsl_block *block, unsigned int in
 
             LIST_FOR_EACH_ENTRY(c, &s->cases, struct hlsl_ir_switch_case, entry)
             {
-                index = index_instructions(&c->body, index);
+                index = index_instructions(&c->body, index, original);
             }
         }
     }
@@ -3292,7 +3298,7 @@ bool hlsl_copy_propagation_execute(struct hlsl_ctx *ctx, struct hlsl_block *bloc
     if (ctx->result)
         return false;
 
-    index_instructions(block, 1);
+    index_instructions(block, 1, false);
 
     copy_propagation_state_init(&state, ctx);
 
@@ -6379,6 +6385,7 @@ static char get_regset_name(enum hlsl_regset regset)
         case HLSL_REGSET_STREAM_OUTPUTS:
             return 'm';
         case HLSL_REGSET_NUMERIC:
+        case HLSL_REGSET_CONSTINT:
             vkd3d_unreachable();
     }
     vkd3d_unreachable();
@@ -6505,6 +6512,11 @@ static void compute_liveness_recurse(struct hlsl_block *block, unsigned int loop
         {
             struct hlsl_ir_loop *loop = hlsl_ir_loop(instr);
 
+            if (loop->limiter)
+            {
+                var = loop->limiter;
+                var->last_read = max(var->last_read, last_read);
+            }
             compute_liveness_recurse(&loop->body, loop_first ? loop_first : instr->index,
                     loop_last ? loop_last : loop->next_index);
             if (loop->unroll_limit.node)
@@ -6625,7 +6637,7 @@ static void compute_liveness(struct hlsl_ctx *ctx, struct hlsl_block *body)
     if (ctx->result)
         return;
 
-    index_instructions(body, 1);
+    index_instructions(body, 1, false);
 
     LIST_FOR_EACH_ENTRY(scope, &ctx->scopes, struct hlsl_scope, entry)
     {
@@ -6850,6 +6862,8 @@ static const char *debug_register(struct hlsl_reg reg, const struct hlsl_type *t
 
     if (reg.type == VKD3DSPR_CONST)
         class = "c";
+    else if (reg.type == VKD3DSPR_CONSTINT)
+        class = "i";
     else if (reg.type == VKD3DSPR_INPUT)
         class = "v";
     else if (reg.type == VKD3DSPR_OUTPUT)
@@ -7020,6 +7034,23 @@ static bool track_components_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
             break;
     }
 
+    return false;
+}
+
+static bool track_loop_limiters_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return true;
+    loop = hlsl_ir_loop(instr);
+
+    if ((var = loop->limiter))
+    {
+        var->bind_count[HLSL_REGSET_CONSTINT] = max(var->bind_count[HLSL_REGSET_CONSTINT],
+                loop->limiter_component + 1);
+    }
     return false;
 }
 
@@ -7550,6 +7581,20 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
             var->regs[HLSL_REGSET_NUMERIC] = allocate_range(ctx, &allocator, alloc_size, 0, false);
             TRACE("Allocated %s to %s.\n", var->name,
                     debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
+        }
+    }
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
+
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
         }
     }
 
@@ -11088,11 +11133,17 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     struct hlsl_ir_node *instr = &loop->node;
     struct vkd3d_shader_instruction *ins;
     struct vsir_src_operand *src;
+    unsigned int offset;
 
     if (loop->limiter)
     {
-        hlsl_fixme(ctx, &instr->loc, "Loops with user-defined limiter int uniform.");
-        return;
+        VKD3D_ASSERT(loop->limiter->regs[HLSL_REGSET_CONSTINT].allocated);
+        offset = loop->limiter->regs[HLSL_REGSET_CONSTINT].id + loop->limiter_component;
+    }
+    else
+    {
+        VKD3D_ASSERT(ctx->d3d255intconst.allocated);
+        offset = ctx->d3d255intconst.id;
     }
 
     if (!(ins = generate_vsir_add_program_instruction(ctx, program, &instr->loc, VSIR_OP_REP, 0, 1)))
@@ -11101,7 +11152,7 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     vsir_src_operand_init(src, VKD3DSPR_CONSTINT, VSIR_DATA_I32, 1);
     src->reg.dimension = VSIR_DIMENSION_VEC4;
     src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
-    src->reg.idx[0].offset = ctx->d3d255intconst.id;
+    src->reg.idx[0].offset = offset;
 
     sm1_generate_vsir_block(ctx, &loop->body, program);
 
@@ -11526,6 +11577,11 @@ static void ctab_write_uniforms(struct ctab_ctx *ctab)
             if (r == HLSL_REGSET_NUMERIC)
             {
                 put_u32(buffer, vkd3d_make_u32(D3DXRS_FLOAT4, var->regs[r].id));
+                put_u32(buffer, var->bind_count[r]);
+            }
+            else if (r == HLSL_REGSET_CONSTINT)
+            {
+                put_u32(buffer, vkd3d_make_u32(D3DXRS_INT4, var->regs[r].id));
                 put_u32(buffer, var->bind_count[r]);
             }
             else
@@ -15148,7 +15204,7 @@ static void loop_unrolling_simplify(struct hlsl_ctx *ctx, struct hlsl_block *blo
 
         progress = simplify_exprs(ctx, block);
 
-        current_index = index_instructions(block, *index);
+        current_index = index_instructions(block, *index, false);
         progress |= copy_propagation_transform_block(ctx, block, state);
 
         progress |= replace_ir(ctx, fold_swizzle_chains, block);
@@ -15181,12 +15237,33 @@ static bool hlsl_version_has_sm1_loop_support(struct hlsl_ctx *ctx)
     return hlsl_version_ge(ctx, 2, 1);
 }
 
+static bool clear_original_indexes_field(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    hlsl_free_original_indexes(instr);
+    return false;
+}
+
+static bool is_ultimately_a_load(struct hlsl_ir_node *instr)
+{
+    if (instr->type == HLSL_IR_EXPR && hlsl_ir_expr(instr)->op == HLSL_OP1_CAST)
+        return is_ultimately_a_load(hlsl_ir_expr(instr)->operands[0].node);
+    else if (instr->type == HLSL_IR_SWIZZLE)
+        return is_ultimately_a_load(hlsl_ir_swizzle(instr)->val.node);
+    return instr->type == HLSL_IR_LOAD;
+}
+
+/* Check if this instruction has the "k < n" or "k >= n" form. Where k is
+ * a constant and n is a (load to) a variable or component of thereof, in
+ * which case the instruction that holds k, the variable n, and the
+ * component index of that variable are retrieved.
+ * If k is ~0u, any load is allowed. */
 static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr,
-        unsigned int k, struct hlsl_ir_var **var, unsigned int *var_component, bool *negated)
+        unsigned int k, struct hlsl_ir_node **k_instr, struct hlsl_ir_var **var,
+        unsigned int *var_component, bool *negated)
 {
     unsigned int component, component_count, swizzle_component = 0;
+    struct hlsl_ir_node *arg0, *arg1;
     struct hlsl_ir_expr *expr;
-    struct hlsl_ir_node *arg1;
     struct hlsl_ir_load *load;
     bool floating = false;
     bool neg = false;
@@ -15208,9 +15285,6 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     else if (expr->op != HLSL_OP2_LESS)
         return false;
 
-    if (expr->operands[0].node->type != HLSL_IR_CONSTANT)
-        return false;
-
     arg1 = expr->operands[1].node;
     if (arg1->type == HLSL_IR_EXPR && hlsl_ir_expr(arg1)->op == HLSL_OP1_CAST)
     {
@@ -15227,11 +15301,21 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     }
     if (arg1->type != HLSL_IR_LOAD)
         return false;
-    if (!floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].u != k)
-        return false;
-    if (floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].f != k)
-        return false;
-
+    arg0 = expr->operands[0].node;
+    if (k == ~0u)
+    {
+        if (!is_ultimately_a_load(arg0))
+            return false;
+    }
+    else
+    {
+        if (arg0->type != HLSL_IR_CONSTANT)
+            return false;
+        if (!floating && hlsl_ir_constant(arg0)->value.u[0].u != k)
+            return false;
+        if (floating && hlsl_ir_constant(arg0)->value.u[0].f != k)
+            return false;
+    }
     load = hlsl_ir_load(arg1);
     if (load->node.data_type->e.numeric.type != HLSL_TYPE_INT
             && load->node.data_type->e.numeric.type != HLSL_TYPE_UINT)
@@ -15243,6 +15327,7 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     component += swizzle_component;
     component = map_matrix_component_index((*var)->data_type, component, READING_ORDER_ALWAYS_ROW_MAJOR);
 
+    *k_instr = arg0;
     *var_component = component;
     *negated = neg;
     return true;
@@ -15285,7 +15370,7 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
 static struct hlsl_ir_if *identify_limiter_uniform(struct hlsl_ctx *ctx,
         struct hlsl_ir_loop *loop, struct hlsl_block *block, unsigned int k)
 {
-    struct hlsl_ir_node *condition;
+    struct hlsl_ir_node *condition, *k_instr;
     struct hlsl_ir_if *iff = NULL;
     unsigned int var_component;
     struct hlsl_ir_var *var;
@@ -15303,7 +15388,7 @@ static struct hlsl_ir_if *identify_limiter_uniform(struct hlsl_ctx *ctx,
         return NULL;
 
     condition = iff->condition.node;
-    if (!is_instr_constant_lt_var(ctx, condition, k, &var, &var_component, &negated))
+    if (!is_instr_constant_lt_var(ctx, condition, k, &k_instr, &var, &var_component, &negated))
         goto fail;
     if (!negated)
         goto fail;
@@ -15327,6 +15412,174 @@ fail:
     return NULL;
 }
 
+struct loop_invariant_context
+{
+    struct hlsl_ir_loop *original_loop;
+    unsigned int iter_index;
+
+    unsigned int instr_count;
+    struct loop_invariant_context_original_instr
+    {
+        /* Whether this instruction is always lowered to a constant that matches
+         * the index of the current iteration across all unrolled iterations. */
+        bool matches_iteration;
+    } *instrs;
+};
+
+static bool mark_iterator_loads(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct loop_invariant_context *invariant_ctx = context;
+    struct loop_invariant_context_original_instr *original;
+    unsigned int k = invariant_ctx->iter_index;
+    bool matches_iteration = false;
+
+    if (!instr->original_indexes)
+        return false;
+
+    if (instr->type == HLSL_IR_CONSTANT && instr->data_type->class <= HLSL_CLASS_VECTOR
+            && instr->data_type->e.numeric.dimx == 1)
+    {
+        if (hlsl_type_is_integer(instr->data_type))
+            matches_iteration = (hlsl_ir_constant(instr)->value.u[0].u == k);
+        else if (hlsl_type_is_floating_point(instr->data_type))
+            matches_iteration = (hlsl_ir_constant(instr)->value.u[0].f == k);
+    }
+
+    for (struct hlsl_uint32_node *curr = instr->original_indexes; curr; curr = curr->next)
+    {
+        size_t original_index = curr->value;
+
+        VKD3D_ASSERT(original_index < invariant_ctx->instr_count);
+        original = &invariant_ctx->instrs[original_index];
+        if (original->matches_iteration)
+            original->matches_iteration = matches_iteration;
+    }
+
+    return false;
+}
+
+static void loop_add_last_sideeffects_mark_breaks(struct hlsl_ctx *ctx,
+        struct hlsl_block *block, struct hlsl_ir_var *broken)
+{
+    struct hlsl_ir_node *instr, *next, *const_false, *store;
+
+    LIST_FOR_EACH_ENTRY_SAFE(instr, next, &block->instrs, struct hlsl_ir_node, entry)
+    {
+        switch (instr->type)
+        {
+            case HLSL_IR_IF:
+                loop_add_last_sideeffects_mark_breaks(ctx, &hlsl_ir_if(instr)->then_block, broken);
+                loop_add_last_sideeffects_mark_breaks(ctx, &hlsl_ir_if(instr)->else_block, broken);
+                break;
+
+            case HLSL_IR_JUMP:
+                if (hlsl_ir_jump(instr)->type == HLSL_IR_JUMP_BREAK)
+                {
+                    if (!(const_false = hlsl_new_bool_constant(ctx, false, &instr->loc)))
+                        return;
+                    list_add_before(&instr->entry, &const_false->entry);
+
+                    if (!(store = hlsl_new_simple_store(ctx, broken, const_false)))
+                        return;
+                    list_add_before(&instr->entry, &store->entry);
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+/* On loops with a limiter, the loop body is repeated a number of times given
+ * by the limiter's value, but this alone fails to account for the side-effects
+ * of the last conditional check. To avoid this miscompilation, a copy of the
+ * instructions before the loop conditional is added after the loop. */
+static void loop_add_last_sideeffects(struct hlsl_ctx *ctx, struct hlsl_ir_loop *loop)
+{
+    const struct vkd3d_shader_location *loc = &loop->node.loc;
+    struct hlsl_ir_node *const_true, *store, *iff, *instr, *next;
+    struct hlsl_block iter_block;
+    struct hlsl_ir_var *broken;
+    struct hlsl_ir_load *load;
+    bool stop;
+
+    /* Get a block with the instructions until the loop conditional. */
+    if (!hlsl_clone_block(ctx, &iter_block, &loop->body))
+        return;
+    hlsl_transform_ir(ctx, clear_original_indexes_field, &iter_block, NULL);
+
+    stop = false;
+    LIST_FOR_EACH_ENTRY_SAFE_REV(instr, next, &iter_block.instrs, struct hlsl_ir_node, entry)
+    {
+        if (instr->type == HLSL_IR_IF && hlsl_ir_if(instr)->is_loop_conditional)
+            stop = true;
+
+        list_remove(&instr->entry);
+        hlsl_free_instr(instr);
+        if (stop)
+            break;
+    }
+
+    if (!(broken = hlsl_new_synthetic_var(ctx, "limiter-break",
+            hlsl_get_scalar_type(ctx, HLSL_TYPE_BOOL), loc)))
+        goto done;
+
+    if (!(const_true = hlsl_new_bool_constant(ctx, true, loc)))
+        goto done;
+    list_add_before(&loop->node.entry, &const_true->entry);
+
+    if (!(store = hlsl_new_simple_store(ctx, broken, const_true)))
+        goto done;
+    list_add_before(&loop->node.entry, &store->entry);
+
+    loop_add_last_sideeffects_mark_breaks(ctx, &loop->body, broken);
+
+    if (!(load = hlsl_new_var_load(ctx, broken, loc)))
+        goto done;
+    list_add_after(&loop->node.entry, &load->node.entry);
+
+    if (!(iff = hlsl_new_if(ctx, &load->node, &iter_block, NULL, HLSL_IF_FLATTEN_DEFAULT, false, loc)))
+        goto done;
+    list_add_after(&load->node.entry, &iff->entry);
+
+done:
+    hlsl_block_cleanup(&iter_block);
+}
+
+static bool simplify_loop_invariants(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct loop_invariant_context *invariant_ctx = context;
+    struct hlsl_ir_loop *loop = invariant_ctx->original_loop;
+    struct hlsl_ir_node *k_instr, *b;
+    unsigned int var_component;
+    struct hlsl_ir_var *var;
+    uint32_t original_index;
+    bool negated;
+
+    if (is_instr_constant_lt_var(ctx, instr, ~0u, &k_instr, &var, &var_component, &negated))
+    {
+        if (!k_instr->original_indexes)
+            return false;
+        /* An instruction from the original loop body should only have its own original index. */
+        VKD3D_ASSERT(!k_instr->original_indexes->next);
+        original_index = k_instr->original_indexes->value;
+
+        VKD3D_ASSERT(original_index < invariant_ctx->instr_count);
+        if (!invariant_ctx->instrs[original_index].matches_iteration)
+            return false;
+
+        if (var == loop->limiter && var_component == loop->limiter_component)
+        {
+            if (!(b = hlsl_new_bool_constant(ctx, !negated, &instr->loc)))
+                return false;
+            list_add_before(&instr->entry, &b->entry);
+            hlsl_replace_node(instr, b);
+        }
+    }
+    return false;
+}
+
 static bool loop_unrolling_check_val(struct copy_propagation_state *state, struct hlsl_ir_var *var)
 {
     struct copy_propagation_value *v;
@@ -15341,6 +15594,7 @@ static bool loop_unrolling_check_val(struct copy_propagation_state *state, struc
 static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_loop *loop, unsigned int unroll_limit, bool identify_limiter)
 {
+    struct loop_invariant_context invariant_ctx = {0};
     struct hlsl_block draft, tmp_dst, loop_body;
     struct hlsl_ir_var *broken, *continued;
     unsigned int max_iterations, i, index;
@@ -15363,7 +15617,7 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
     copy_propagation_state_init(&state, ctx);
 
     state.stop = &loop->node;
-    index_instructions(block, 2);
+    index_instructions(block, 2, false);
     copy_propagation_transform_block(ctx, block, &state);
     state.stopped = false;
     index = loop->node.index;
@@ -15383,6 +15637,16 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
 
     copy_propagation_push_scope(&state, ctx);
     loop_unrolling_simplify(ctx, &draft, &state, &index);
+
+    if (identify_limiter)
+    {
+        invariant_ctx.original_loop = loop;
+        invariant_ctx.instr_count = index_instructions(&loop->body, 1, true);
+        if (!(invariant_ctx.instrs = vkd3d_calloc(invariant_ctx.instr_count, sizeof(*invariant_ctx.instrs))))
+            goto fail;
+        for (i = 0; i < invariant_ctx.instr_count; ++i)
+            invariant_ctx.instrs[i].matches_iteration = true;
+    }
 
     /* As an optimization, we only remove jumps from the loop's body once. */
     if (!hlsl_clone_block(ctx, &loop_body, &loop->body))
@@ -15412,7 +15676,7 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
                 loop_unrolling_simplify(ctx, &target_if->then_block, &state, &index);
                 if (!loop_unrolling_check_val(&state, broken))
                     loop->limiter = NULL;
-                goto fail;
+                break;
             }
 
             VKD3D_ASSERT(list_empty(&limiter_if->else_block.instrs));
@@ -15421,6 +15685,9 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
             list_remove(&limiter_if->node.entry);
             hlsl_free_instr(&limiter_if->node);
             loop_unrolling_simplify(ctx, &target_if->then_block, &state, &index);
+
+            invariant_ctx.iter_index = i;
+            hlsl_transform_ir(ctx, mark_iterator_loads, &target_if->then_block, &invariant_ctx);
         }
 
         if (loop_unrolling_check_val(&state, broken))
@@ -15447,19 +15714,29 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
     }
 
     if (identify_limiter)
-        goto fail;
+    {
+        if (loop->limiter)
+        {
+            loop_add_last_sideeffects(ctx, loop);
+            hlsl_transform_ir(ctx, simplify_loop_invariants, &loop->body, &invariant_ctx);
+        }
+        hlsl_transform_ir(ctx, clear_original_indexes_field, &loop->body, NULL);
+    }
+    else
+    {
+        hlsl_block_cleanup(&loop_body);
+        copy_propagation_state_destroy(&state);
 
-    hlsl_block_cleanup(&loop_body);
-    copy_propagation_state_destroy(&state);
+        list_move_before(&loop->node.entry, &draft.instrs);
+        hlsl_block_cleanup(&draft);
+        list_remove(&loop->node.entry);
+        hlsl_free_instr(&loop->node);
 
-    list_move_before(&loop->node.entry, &draft.instrs);
-    hlsl_block_cleanup(&draft);
-    list_remove(&loop->node.entry);
-    hlsl_free_instr(&loop->node);
-
-    return true;
+        return true;
+    }
 
 fail:
+    vkd3d_free(invariant_ctx.instrs);
     hlsl_block_cleanup(&loop_body);
     copy_propagation_state_destroy(&state);
     hlsl_block_cleanup(&draft);
@@ -16266,6 +16543,9 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct list *semantic_v
     while (hlsl_transform_ir(ctx, dce, body, NULL));
 
     hlsl_transform_ir(ctx, track_components_usage, body, NULL);
+    if (hlsl_version_has_sm1_loop_support(ctx))
+        hlsl_transform_ir(ctx, track_loop_limiters_usage, body, NULL);
+
     if (hlsl_version_lt(ctx, 4, 0))
         sort_synthetic_combined_samplers_first(ctx);
     else

@@ -3109,67 +3109,103 @@ static struct hlsl_ir_node *clone_switch(struct hlsl_ctx *ctx,
 static struct hlsl_ir_node *clone_instr(struct hlsl_ctx *ctx,
         struct clone_instr_map *map, const struct hlsl_ir_node *instr)
 {
+    struct hlsl_ir_node *dst = NULL;
+    struct hlsl_uint32_node *curr;
+
     switch (instr->type)
     {
         case HLSL_IR_CALL:
-            return clone_call(ctx, hlsl_ir_call(instr));
+            dst = clone_call(ctx, hlsl_ir_call(instr));
+            break;
 
         case HLSL_IR_CONSTANT:
-            return clone_constant(ctx, hlsl_ir_constant(instr));
+            dst = clone_constant(ctx, hlsl_ir_constant(instr));
+            break;
 
         case HLSL_IR_EXPR:
-            return clone_expr(ctx, map, hlsl_ir_expr(instr));
+            dst = clone_expr(ctx, map, hlsl_ir_expr(instr));
+            break;
 
         case HLSL_IR_IF:
-            return clone_if(ctx, map, hlsl_ir_if(instr));
+            dst = clone_if(ctx, map, hlsl_ir_if(instr));
+            break;
 
         case HLSL_IR_INDEX:
-            return clone_index(ctx, map, hlsl_ir_index(instr));
+            dst = clone_index(ctx, map, hlsl_ir_index(instr));
+            break;
 
         case HLSL_IR_JUMP:
-            return clone_jump(ctx, map, hlsl_ir_jump(instr));
+            dst = clone_jump(ctx, map, hlsl_ir_jump(instr));
+            break;
 
         case HLSL_IR_LOAD:
-            return clone_load(ctx, map, hlsl_ir_load(instr));
+            dst = clone_load(ctx, map, hlsl_ir_load(instr));
+            break;
 
         case HLSL_IR_LOOP:
-            return clone_loop(ctx, map, hlsl_ir_loop(instr));
+            dst = clone_loop(ctx, map, hlsl_ir_loop(instr));
+            break;
 
         case HLSL_IR_RESOURCE_LOAD:
-            return clone_resource_load(ctx, map, hlsl_ir_resource_load(instr));
+            dst = clone_resource_load(ctx, map, hlsl_ir_resource_load(instr));
+            break;
 
         case HLSL_IR_RESOURCE_STORE:
-            return clone_resource_store(ctx, map, hlsl_ir_resource_store(instr));
+            dst = clone_resource_store(ctx, map, hlsl_ir_resource_store(instr));
+            break;
 
         case HLSL_IR_STRING_CONSTANT:
-            return clone_string_constant(ctx, hlsl_ir_string_constant(instr));
+            dst = clone_string_constant(ctx, hlsl_ir_string_constant(instr));
+            break;
 
         case HLSL_IR_STORE:
-            return clone_store(ctx, map, hlsl_ir_store(instr));
+            dst = clone_store(ctx, map, hlsl_ir_store(instr));
+            break;
 
         case HLSL_IR_SWITCH:
-            return clone_switch(ctx, map, hlsl_ir_switch(instr));
+            dst = clone_switch(ctx, map, hlsl_ir_switch(instr));
+            break;
 
         case HLSL_IR_SWIZZLE:
-            return clone_swizzle(ctx, map, hlsl_ir_swizzle(instr));
+            dst = clone_swizzle(ctx, map, hlsl_ir_swizzle(instr));
+            break;
 
         case HLSL_IR_INTERLOCKED:
-            return clone_interlocked(ctx, map, hlsl_ir_interlocked(instr));
+            dst = clone_interlocked(ctx, map, hlsl_ir_interlocked(instr));
+            break;
 
         case HLSL_IR_SYNC:
-            return clone_sync(ctx, hlsl_ir_sync(instr));
+            dst = clone_sync(ctx, hlsl_ir_sync(instr));
+            break;
 
         case HLSL_IR_COMPILE:
-            return clone_compile(ctx, map, hlsl_ir_compile(instr));
+            dst = clone_compile(ctx, map, hlsl_ir_compile(instr));
+            break;
 
         case HLSL_IR_SAMPLER_STATE:
-            return clone_sampler_state(ctx, map, hlsl_ir_sampler_state(instr));
+            dst = clone_sampler_state(ctx, map, hlsl_ir_sampler_state(instr));
+            break;
 
         case HLSL_IR_STATEBLOCK_CONSTANT:
-            return clone_stateblock_constant(ctx, map, hlsl_ir_stateblock_constant(instr));
+            dst = clone_stateblock_constant(ctx, map, hlsl_ir_stateblock_constant(instr));
+            break;
     }
 
-    vkd3d_unreachable();
+    if (dst)
+    {
+        curr = instr->original_indexes;
+        while (curr)
+        {
+            if (!(hlsl_add_original_index(dst, curr->value)))
+            {
+                hlsl_free_instr(dst);
+                return NULL;
+            }
+            curr = curr->next;
+        }
+    }
+
+    return dst;
 }
 
 bool hlsl_clone_block(struct hlsl_ctx *ctx, struct hlsl_block *dst_block, const struct hlsl_block *src_block)
@@ -4364,6 +4400,32 @@ void hlsl_dump_var_default_values(const struct hlsl_ir_var *var)
     vkd3d_string_buffer_cleanup(&buffer);
 }
 
+bool hlsl_add_original_index(struct hlsl_ir_node *instr, unsigned int index)
+{
+    struct hlsl_uint32_node *node;
+
+    if (!(node = vkd3d_calloc(1, sizeof(*node))))
+        return false;
+    node->next = instr->original_indexes;
+    node->value = index;
+    instr->original_indexes = node;
+    return true;
+}
+
+void hlsl_free_original_indexes(struct hlsl_ir_node *instr)
+{
+    struct hlsl_uint32_node *curr, *next;
+
+    curr = instr->original_indexes;
+    while (curr)
+    {
+        next = curr->next;
+        vkd3d_free(curr);
+        curr = next;
+    }
+    instr->original_indexes = NULL;
+}
+
 void hlsl_replace_node(struct hlsl_ir_node *old, struct hlsl_ir_node *new)
 {
     const struct hlsl_type *old_type = old->data_type, *new_type = new->data_type;
@@ -4382,9 +4444,24 @@ void hlsl_replace_node(struct hlsl_ir_node *old, struct hlsl_ir_node *new)
         hlsl_src_from_node(src, new);
     }
     list_remove(&old->entry);
+
+    /* Add old's list of original indexes to new's one. */
+    if (!new->original_indexes)
+    {
+        new->original_indexes = old->original_indexes;
+        old->original_indexes = NULL;
+    }
+    else
+    {
+        struct hlsl_uint32_node *curr = new->original_indexes;
+
+        while (curr->next)
+            curr = curr->next;
+        curr->next = old->original_indexes;
+        old->original_indexes = NULL;
+    }
     hlsl_free_instr(old);
 }
-
 
 void hlsl_free_type(struct hlsl_type *type)
 {
@@ -4568,6 +4645,8 @@ static void free_ir_stateblock_constant(struct hlsl_ir_stateblock_constant *cons
 void hlsl_free_instr(struct hlsl_ir_node *node)
 {
     VKD3D_ASSERT(list_empty(&node->uses));
+
+    hlsl_free_original_indexes(node);
 
     switch (node->type)
     {
