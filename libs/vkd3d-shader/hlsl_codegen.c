@@ -16340,7 +16340,7 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct list *semantic_v
 static void validate_required_semantics(struct hlsl_ctx *ctx,
         struct vsir_program *program, const struct vkd3d_shader_location *loc)
 {
-    bool has_position = false;
+    bool has_position = false, has_target = false;
 
     if (program->shader_version.major < 4)
     {
@@ -16350,11 +16350,16 @@ static void validate_required_semantics(struct hlsl_ctx *ctx,
 
             if (e->sysval_semantic == VKD3D_SHADER_SV_POSITION)
                 has_position = true;
+            else if (e->sysval_semantic == VKD3D_SHADER_SV_TARGET)
+                has_target = true;
         }
 
         if (program->shader_version.type == VKD3D_SHADER_TYPE_VERTEX && !has_position)
             hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_FUNCTION_MISSING_SEMANTIC,
                     "Vertex shaders must output position in this shader model.");
+        else if (program->shader_version.type == VKD3D_SHADER_TYPE_PIXEL && !has_target)
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_FUNCTION_MISSING_SEMANTIC,
+                    "Pixel shaders must output color in this shader model.");
     }
 }
 
