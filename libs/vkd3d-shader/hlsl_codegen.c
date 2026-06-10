@@ -16337,6 +16337,27 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct list *semantic_v
         validate_max_output_size(ctx, semantic_vars, output_reg_count, &entry_func->loc);
 }
 
+static void validate_required_semantics(struct hlsl_ctx *ctx,
+        struct vsir_program *program, const struct vkd3d_shader_location *loc)
+{
+    bool has_position = false;
+
+    if (program->shader_version.major < 4)
+    {
+        for (unsigned int i = 0; i < program->output_signature.element_count; ++i)
+        {
+            const struct signature_element *e = &program->output_signature.elements[i];
+
+            if (e->sysval_semantic == VKD3D_SHADER_SV_POSITION)
+                has_position = true;
+        }
+
+        if (program->shader_version.type == VKD3D_SHADER_TYPE_VERTEX && !has_position)
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_FUNCTION_MISSING_SEMANTIC,
+                    "Vertex shaders must output position in this shader model.");
+    }
+}
+
 int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info *compile_info,
         struct hlsl_ir_function_decl *entry_func, const struct hlsl_block *initializers,
         struct vsir_program *program, struct vkd3d_shader_code *reflection_data)
@@ -16440,6 +16461,8 @@ int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info 
     generate_vsir_signature(ctx, program, entry_func, &semantic_vars);
     if (program->shader_version.type == VKD3D_SHADER_TYPE_HULL)
         generate_vsir_signature(ctx, program, ctx->patch_constant_func, &patch_semantic_vars);
+
+    validate_required_semantics(ctx, program, &entry_func->loc);
 
     generate_vsir_descriptors(ctx, program);
 
