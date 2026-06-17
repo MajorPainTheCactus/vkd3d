@@ -6379,6 +6379,7 @@ static char get_regset_name(enum hlsl_regset regset)
         case HLSL_REGSET_STREAM_OUTPUTS:
             return 'm';
         case HLSL_REGSET_NUMERIC:
+        case HLSL_REGSET_CONSTINT:
             vkd3d_unreachable();
     }
     vkd3d_unreachable();
@@ -6505,6 +6506,11 @@ static void compute_liveness_recurse(struct hlsl_block *block, unsigned int loop
         {
             struct hlsl_ir_loop *loop = hlsl_ir_loop(instr);
 
+            if (loop->limiter)
+            {
+                var = loop->limiter;
+                var->last_read = max(var->last_read, last_read);
+            }
             compute_liveness_recurse(&loop->body, loop_first ? loop_first : instr->index,
                     loop_last ? loop_last : loop->next_index);
             if (loop->unroll_limit.node)
@@ -6850,6 +6856,8 @@ static const char *debug_register(struct hlsl_reg reg, const struct hlsl_type *t
 
     if (reg.type == VSIR_REGISTER_CONST)
         class = "c";
+    else if (reg.type == VSIR_REGISTER_CONSTINT)
+        class = "i";
     else if (reg.type == VSIR_REGISTER_INPUT)
         class = "v";
     else if (reg.type == VSIR_REGISTER_OUTPUT)
@@ -7020,6 +7028,23 @@ static bool track_components_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
             break;
     }
 
+    return false;
+}
+
+static bool track_loop_limiters_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return true;
+    loop = hlsl_ir_loop(instr);
+
+    if ((var = loop->limiter))
+    {
+        var->bind_count[HLSL_REGSET_CONSTINT] = max(var->bind_count[HLSL_REGSET_CONSTINT],
+                loop->limiter_component + 1);
+    }
     return false;
 }
 
@@ -7551,6 +7576,20 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
             var->regs[HLSL_REGSET_NUMERIC] = allocate_range(ctx, &allocator, alloc_size, 0, false);
             TRACE("Allocated %s to %s.\n", var->name,
                     debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
+        }
+    }
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
+
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
         }
     }
 
@@ -11080,11 +11119,17 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     struct hlsl_ir_node *instr = &loop->node;
     struct vkd3d_shader_instruction *ins;
     struct vsir_src_operand *src;
+    unsigned int offset;
 
     if (loop->limiter)
     {
-        hlsl_fixme(ctx, &instr->loc, "Loops with user-defined limiter int uniform.");
-        return;
+        VKD3D_ASSERT(loop->limiter->regs[HLSL_REGSET_CONSTINT].allocated);
+        offset = loop->limiter->regs[HLSL_REGSET_CONSTINT].id + loop->limiter_component;
+    }
+    else
+    {
+        VKD3D_ASSERT(ctx->d3d255intconst.allocated);
+        offset = ctx->d3d255intconst.id;
     }
 
     if (!(ins = generate_vsir_add_program_instruction(ctx, program, &instr->loc, VSIR_OP_REP, 0, 1)))
@@ -11093,7 +11138,7 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     vsir_src_operand_init(src, VSIR_REGISTER_CONSTINT, VSIR_DATA_I32, 1);
     src->reg.dimension = VSIR_DIMENSION_VEC4;
     src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
-    src->reg.idx[0].offset = ctx->d3d255intconst.id;
+    src->reg.idx[0].offset = offset;
 
     sm1_generate_vsir_block(ctx, &loop->body, program);
 
@@ -11518,6 +11563,11 @@ static void ctab_write_uniforms(struct ctab_ctx *ctab)
             if (r == HLSL_REGSET_NUMERIC)
             {
                 put_u32(buffer, vkd3d_make_u32(D3DXRS_FLOAT4, var->regs[r].id));
+                put_u32(buffer, var->bind_count[r]);
+            }
+            else if (r == HLSL_REGSET_CONSTINT)
+            {
+                put_u32(buffer, vkd3d_make_u32(D3DXRS_INT4, var->regs[r].id));
                 put_u32(buffer, var->bind_count[r]);
             }
             else
@@ -15176,12 +15226,26 @@ static bool hlsl_version_has_sm1_loop_support(struct hlsl_ctx *ctx)
     return hlsl_version_ge(ctx, 2, 1);
 }
 
+static bool is_ultimately_a_load(struct hlsl_ir_node *instr)
+{
+    if (instr->type == HLSL_IR_EXPR && hlsl_ir_expr(instr)->op == HLSL_OP1_CAST)
+        return is_ultimately_a_load(hlsl_ir_expr(instr)->operands[0].node);
+    else if (instr->type == HLSL_IR_SWIZZLE)
+        return is_ultimately_a_load(hlsl_ir_swizzle(instr)->val.node);
+    return instr->type == HLSL_IR_LOAD;
+}
+
+/* Check if this instruction has the "k < n" or "k >= n" form. Where k is
+ * a constant and n is a (load to) a variable or component of thereof, in
+ * which case the instruction that holds k, the variable n, and the
+ * component index of that variable are retrieved.
+ * If k is ~0u, any load is allowed. */
 static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr,
         unsigned int k, struct hlsl_ir_var **var, unsigned int *var_component, bool *negated)
 {
     unsigned int component, component_count, swizzle_component = 0;
+    struct hlsl_ir_node *arg0, *arg1;
     struct hlsl_ir_expr *expr;
-    struct hlsl_ir_node *arg1;
     struct hlsl_ir_load *load;
     bool floating = false;
     bool neg = false;
@@ -15203,9 +15267,6 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     else if (expr->op != HLSL_OP2_LESS)
         return false;
 
-    if (expr->operands[0].node->type != HLSL_IR_CONSTANT)
-        return false;
-
     arg1 = expr->operands[1].node;
     if (arg1->type == HLSL_IR_EXPR && hlsl_ir_expr(arg1)->op == HLSL_OP1_CAST)
     {
@@ -15222,10 +15283,21 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     }
     if (arg1->type != HLSL_IR_LOAD)
         return false;
-    if (!floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].u != k)
-        return false;
-    if (floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].f != k)
-        return false;
+    arg0 = expr->operands[0].node;
+    if (k == ~0u)
+    {
+        if (!is_ultimately_a_load(arg0))
+            return false;
+    }
+    else
+    {
+        if (arg0->type != HLSL_IR_CONSTANT)
+            return false;
+        if (!floating && hlsl_ir_constant(arg0)->value.u[0].u != k)
+            return false;
+        if (floating && hlsl_ir_constant(arg0)->value.u[0].f != k)
+            return false;
+    }
 
     load = hlsl_ir_load(arg1);
     if (load->node.data_type->e.numeric.type != HLSL_TYPE_INT
@@ -15407,7 +15479,7 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
                 loop_unrolling_simplify(ctx, &target_if->then_block, &state, &index);
                 if (!loop_unrolling_check_val(&state, broken))
                     loop->limiter = NULL;
-                goto fail;
+                break;
             }
 
             VKD3D_ASSERT(list_empty(&limiter_if->else_block.instrs));
@@ -15514,6 +15586,73 @@ static bool identify_loop_limiters(struct hlsl_ctx *ctx, struct hlsl_ir_node *no
         loop_unrolling_unroll_loop(ctx, program, loop, 255, true);
 
     return false;
+}
+
+static bool warn_on_simplifiable_loop_invariant_instrs(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop = context;
+    unsigned int var_component;
+    struct hlsl_ir_var *var;
+    bool negated;
+
+    if (is_instr_constant_lt_var(ctx, instr, ~0u, &var, &var_component, &negated))
+    {
+        if (var == loop->limiter && var_component == loop->limiter_component)
+        {
+            /* If instruction has no uses it will be removed later by DCE. */
+            if (list_empty(&instr->uses))
+                return false;
+            WARN("Comparison with loop's limiter '%s' might be simplifiable.", var->name);
+        }
+    }
+    return false;
+}
+
+/* In SM1, fxc detects expressions in the 'l < n' form inside loops, where 'l'
+ * is a load that gets lowered to 'k' on every k-th iteration and 'n' is the
+ * loop's limiter, and simplifies them.
+ *
+ * Not simplifying these expressions in the same way that fxc does might result
+ * in allocating a 'cX' register for 'n' when fxc doesn't. However, it is
+ * unlikely that we can perfectly match fxc in this regard.
+ *
+ * To avoid implementing the mechanisms to keep track of whether an arbitrary
+ * load 'l' gets indeed lowered to 'k' on every loop iteration, we limit
+ * ourselves to only simplify the loop's conditional if it matches the 'l < n'
+ * form, and emit a warning for other 'l < n' comparisons.
+ */
+static bool simplify_loop_invariants(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_if *loop_conditional;
+    struct hlsl_ir_node *cond, *b;
+    unsigned int var_component;
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+    bool negated;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return false;
+    loop = hlsl_ir_loop(instr);
+    if (!loop->limiter)
+        return false;
+
+    loop_conditional = find_loop_conditional(&loop->body);
+    if (loop_conditional)
+    {
+        cond = loop_conditional->condition.node;
+        if (is_instr_constant_lt_var(ctx, cond, ~0u, &var, &var_component, &negated))
+        {
+            if (var == loop->limiter && var_component == loop->limiter_component)
+            {
+                VKD3D_ASSERT(negated);
+                if (!(b = hlsl_new_bool_constant(ctx, false, &cond->loc)))
+                    return false;
+                list_add_before(&cond->entry, &b->entry);
+                hlsl_replace_node(cond, b);
+            }
+        }
+    }
+    return hlsl_transform_ir(ctx, warn_on_simplifiable_loop_invariant_instrs, &loop->body, loop);
 }
 
 /* We could handle this at parse time. However, loop unrolling often needs to
@@ -15623,7 +15762,10 @@ static void loop_unrolling_execute(struct hlsl_ctx *ctx, struct hlsl_block *bloc
             break;
     }
     if (hlsl_version_has_sm1_loop_support(ctx))
+    {
         hlsl_transform_ir(ctx, identify_loop_limiters, block, block);
+        hlsl_transform_ir(ctx, simplify_loop_invariants, block, NULL);
+    }
     resolve_continues(ctx, block, NULL);
     hlsl_transform_ir(ctx, resolve_loops, block, NULL);
 }
@@ -16261,6 +16403,9 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct list *semantic_v
     while (hlsl_transform_ir(ctx, dce, body, NULL));
 
     hlsl_transform_ir(ctx, track_components_usage, body, NULL);
+    if (hlsl_version_has_sm1_loop_support(ctx))
+        hlsl_transform_ir(ctx, track_loop_limiters_usage, body, NULL);
+
     if (hlsl_version_lt(ctx, 4, 0))
         sort_synthetic_combined_samplers_first(ctx);
     else
