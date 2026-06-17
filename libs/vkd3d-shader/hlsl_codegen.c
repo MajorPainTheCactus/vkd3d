@@ -7568,7 +7568,7 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
  * index to all (simultaneously live) variables or intermediate values. Agnostic
  * as to how many registers are actually available for the current backend, and
  * does not handle constants. */
-static void allocate_temp_registers(struct hlsl_ctx *ctx, struct hlsl_block *body, struct list *semantic_vars)
+static void allocate_temp_registers(struct hlsl_ctx *ctx, struct hlsl_block *body)
 {
     struct hlsl_scope *scope;
     struct hlsl_ir_var *var;
@@ -7587,16 +7587,7 @@ static void allocate_temp_registers(struct hlsl_ctx *ctx, struct hlsl_block *bod
 
     /* ps_1_* outputs are special and go in temp register 0. */
     if (ctx->profile->major_version == 1 && ctx->profile->type == VKD3D_SHADER_TYPE_PIXEL)
-    {
-        LIST_FOR_EACH_ENTRY(var, semantic_vars, struct hlsl_ir_var, extern_entry)
-        {
-            if (var->is_output_semantic)
-            {
-                ctx->temp_count = 1;
-                break;
-            }
-        }
-    }
+        ctx->temp_count = 1;
 
     allocate_temp_registers_recurse(ctx, body);
 }
@@ -11165,14 +11156,14 @@ static void sm1_generate_vsir_block(struct hlsl_ctx *ctx, struct hlsl_block *blo
 }
 
 static void sm1_generate_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info *compile_info,
-        struct hlsl_ir_function_decl *func, struct list *semantic_vars,
+        struct hlsl_ir_function_decl *func,
         struct hlsl_block *body, uint64_t config_flags, struct vsir_program *program)
 {
     struct hlsl_block block;
 
     program->ssa_count = 0;
     program->temp_count = 0;
-    allocate_temp_registers(ctx, body, semantic_vars);
+    allocate_temp_registers(ctx, body);
     if (ctx->result)
         return;
 
@@ -13479,7 +13470,7 @@ static void sm4_generate_vsir_add_function(struct hlsl_ctx *ctx, struct list *se
 
     compute_liveness(ctx, body);
     mark_indexable_vars(ctx, body);
-    allocate_temp_registers(ctx, body, semantic_vars);
+    allocate_temp_registers(ctx, body);
     if (ctx->result)
         return;
     program->temp_count = max(program->temp_count, ctx->temp_count);
@@ -16333,6 +16324,32 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct list *semantic_v
         validate_max_output_size(ctx, semantic_vars, output_reg_count, &entry_func->loc);
 }
 
+static void validate_required_semantics(struct hlsl_ctx *ctx,
+        struct vsir_program *program, const struct vkd3d_shader_location *loc)
+{
+    bool has_position = false, has_target = false;
+
+    if (program->shader_version.major < 4)
+    {
+        for (unsigned int i = 0; i < program->output_signature.element_count; ++i)
+        {
+            const struct signature_element *e = &program->output_signature.elements[i];
+
+            if (e->sysval_semantic == VKD3D_SHADER_SV_POSITION)
+                has_position = true;
+            else if (e->sysval_semantic == VKD3D_SHADER_SV_TARGET)
+                has_target = true;
+        }
+
+        if (program->shader_version.type == VKD3D_SHADER_TYPE_VERTEX && !has_position)
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_FUNCTION_MISSING_SEMANTIC,
+                    "Vertex shaders must output position in this shader model.");
+        else if (program->shader_version.type == VKD3D_SHADER_TYPE_PIXEL && !has_target)
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_FUNCTION_MISSING_SEMANTIC,
+                    "Pixel shaders must output color in this shader model.");
+    }
+}
+
 int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info *compile_info,
         struct hlsl_ir_function_decl *entry_func, const struct hlsl_block *initializers,
         struct vsir_program *program, struct vkd3d_shader_code *reflection_data)
@@ -16437,6 +16454,8 @@ int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info 
     if (program->shader_version.type == VKD3D_SHADER_TYPE_HULL)
         generate_vsir_signature(ctx, program, ctx->patch_constant_func, &patch_semantic_vars);
 
+    validate_required_semantics(ctx, program, &entry_func->loc);
+
     generate_vsir_descriptors(ctx, program);
 
     if (program->shader_version.major < 4)
@@ -16447,7 +16466,7 @@ int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info 
         goto done;
 
     if (program->shader_version.major < 4)
-        sm1_generate_vsir(ctx, compile_info, entry_func, &semantic_vars, &body, config_flags, program);
+        sm1_generate_vsir(ctx, compile_info, entry_func, &body, config_flags, program);
     else
         sm4_generate_vsir(ctx, compile_info, entry_func, &semantic_vars, &body,
                 &patch_semantic_vars, &patch_body, config_flags, program);
